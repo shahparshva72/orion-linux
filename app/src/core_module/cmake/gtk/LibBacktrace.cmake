@@ -8,8 +8,11 @@ ExternalProject_Add(LibBacktrace
 ExternalProject_Get_property(LibBacktrace SOURCE_DIR)
 ExternalProject_Get_property(LibBacktrace BINARY_DIR)
 if(NOT EXISTS ${BINARY_DIR}/Makefile)
+    set(LIBBACKTRACE_CFLAGS "$ENV{CFLAGS} -fPIC")
     execute_process(
-        COMMAND ${SOURCE_DIR}/configure --prefix=${CMAKE_INSTALL_PREFIX}
+        COMMAND ${CMAKE_COMMAND} -E env
+            "CFLAGS=${LIBBACKTRACE_CFLAGS}"
+            ${SOURCE_DIR}/configure --prefix=${CMAKE_INSTALL_PREFIX}
         WORKING_DIRECTORY ${BINARY_DIR}
         COMMAND_ECHO STDOUT
         COMMAND_ERROR_IS_FATAL ANY
