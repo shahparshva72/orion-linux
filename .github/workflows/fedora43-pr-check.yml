@@ -42,7 +42,9 @@ jobs:
         persist-credentials: false
 
     - name: Check out submodules except WebKit
-      run: git -c submodule.third_party/WebKit.update=none submodule update --init --recursive --depth 1
+      run: >-
+        git -c safe.directory="$GITHUB_WORKSPACE" -c submodule.third_party/WebKit.update=none
+        submodule update --init --recursive --depth 1
 
     - name: Configure core module
       run: >-
