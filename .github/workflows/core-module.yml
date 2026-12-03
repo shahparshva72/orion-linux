@@ -36,7 +36,7 @@ jobs:
       if: runner.os == 'Linux'
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake ninja-build zip libglib2.0-dev
+        sudo apt-get install -y cmake ninja-build zip libglib2.0-dev perl linux-libc-dev
 
     - name: Bootstrap vcpkg (Linux)
       if: runner.os == 'Linux'
