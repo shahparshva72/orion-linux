@@ -23,6 +23,43 @@ a safe choice is cca 3-4 GiB of available RAM per core, for example:
 taskset -c 0-15 cmake --build --preset linux-webkit-release
 ```
 
+### Fedora 43
+
+The bundled WebKit build requires GTK 4.18 or newer and libadwaita 1.7 or newer. Clone the source and initialize its dependencies:
+```
+git clone https://github.com/shahparshva72/orion-linux.git
+cd orion-linux
+git submodule update --init --recursive
+```
+
+Install the dependencies:
+```
+sudo dnf install -y gcc-c++ make cmake ninja-build pkgconf-pkg-config \
+  autoconf automake libtool \
+  gtk4-devel libadwaita-devel libsecret-devel \
+  python3 python3-gobject golang git ruby gperf unifdef gettext \
+  gobject-introspection-devel gi-docgen cairo-devel fontconfig-devel pango-devel \
+  libcurl-devel openssl-devel libgcrypt-devel libtasn1-devel libxml2-devel \
+  sqlite-devel libsoup3-devel \
+  libxslt-devel libdrm-devel mesa-libgbm-devel woff2-devel libmanette-devel \
+  flite-devel enchant2-devel libjxl-devel hyphen-devel libavif-devel \
+  systemd-devel libseccomp-devel gstreamer1-devel \
+  gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel \
+  libjpeg-turbo-devel libwebp-devel bzip2-devel zlib-ng-compat-devel \
+  wayland-devel wayland-protocols-devel
+```
+
+Configure the WebKit-enabled release build, then build and install it. SQLite is configured with Tcl support disabled, so Tcl development packages are not needed. Budget 3–4 GiB of RAM per build job (18–24 GiB for six jobs) and at least 20 GiB of free disk; the verified build used 6.4 GiB for the WebKit source, 6.4 GiB for the build tree, and 266 MiB for the install tree. Adjust `JOBS` for the machine:
+```
+cmake --preset linux-webkit-release
+JOBS=6
+CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" cmake --build --preset linux-webkit-release --parallel "$JOBS"
+cmake --install build/linux-webkit-release
+./install/linux-webkit-release/bin/oriongtk
+```
+
+The exact package list above was installed in a clean Fedora 43 container; a Release, WebKit-enabled CMake configure using the preset's variables succeeded, and the `orion_sync` target (including `orion_net`) built. A full bundled WebKit build and install were exercised earlier in a separate Fedora 43 container. A shell launch smoke test ran for 20 seconds; GTK logged Vulkan initialization warnings because the container has no DRM device. A bare-metal Fedora desktop and rendered UI have not been visually verified.
+
 ## Build setup (native Linux build without WebKit)
 
 Tested on:
