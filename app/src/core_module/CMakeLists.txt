@@ -155,6 +155,7 @@ add_interface_v2(
     core/webkit_bridge/codegen/runtime.idlv2
     core/webkit_bridge/codegen/permissions.idlv2
     core/webkit_bridge/codegen/extension.idlv2
+    core/webkit_bridge/codegen/declarative_net_request.idlv2
     core/webkit_bridge/codegen/webrequest.idlv2
     core/webkit_bridge/codegen/tabs.idlv2
     core/webkit_bridge/codegen/windows.idlv2
@@ -217,6 +218,7 @@ add_library(orion_core ${_orion_core_lib_type}
     core/webextensions/private/alarms.cpp
     core/webextensions/private/action_v2.cpp
     core/webextensions/private/extension_api.cpp
+    core/webextensions/private/declarative_net_request.cpp
     core/webextensions/private/permissions.cpp
     core/webextensions/private/runtime.cpp
     core/webextensions/private/webrequest_v2.cpp

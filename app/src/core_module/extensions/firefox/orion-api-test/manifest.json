@@ -19,7 +19,10 @@
     "storage",
     "alarms",
     "tabs",
-    "notifications"
+    "notifications",
+    "declarativeNetRequest",
+    "https://example.com/*",
+    "http://example.com/*"
   ],
   "browser_specific_settings": {
     "gecko": {

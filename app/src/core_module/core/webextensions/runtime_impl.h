@@ -9,6 +9,7 @@
 #include <core/webextensions/private/context_menus_v2.h>
 #include <core/webextensions/private/alarms.h>
 #include <core/webextensions/private/extension_api.h>
+#include <core/webextensions/private/declarative_net_request.h>
 #include <core/webextensions/private/permissions.h>
 #include <core/webextensions/private/runtime.h>
 #include <core/webextensions/private/tabs_v2.h>
@@ -93,7 +94,7 @@ class WebExtensionsRuntimeImpl :
     public WebExtensionsRuntime,
     public Implements<
         AlarmsImpl, ActionV2Impl, NotificationsImpl, ContextMenusV2Impl, RuntimeImpl, PermissionsImpl, ExtensionImpl,
-        WebRequestV2Impl, WebNavigationV2Impl, TabsV2Impl,
+        DeclarativeNetRequestImpl, WebRequestV2Impl, WebNavigationV2Impl, TabsV2Impl,
         StorageV2Impl, StorageAreaLocalV2Impl, StorageAreaSyncV2Impl,
         StorageAreaManagedV2Impl, StorageAreaSessionV2Impl,
         I18nImpl, WindowsImpl, ScriptingV2Impl,
