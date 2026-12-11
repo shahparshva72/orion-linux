@@ -186,7 +186,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/alert/test.js"
     ]
@@ -3622,7 +3622,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/keybinding/action/worker.js"
     ]
@@ -3878,7 +3878,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/keybinding/update/v1/background.js"
     ]
@@ -3894,7 +3894,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/keybinding/update/v1_unassigned/background.js"
     ]
@@ -3910,7 +3910,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/keybinding/update/v2/background.js"
     ]
@@ -3926,7 +3926,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/keybinding/update/v2_reassigned/background.js"
     ]
@@ -3942,7 +3942,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/keybinding/update/v2_unassigned/background.js"
     ]
@@ -4086,7 +4086,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/lazy_background_page/filters/background.js"
     ]
@@ -4246,7 +4246,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/lazy_events/chrome_updates/listener/background.js"
     ]
@@ -4262,7 +4262,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/lazy_events/chrome_updates/non_listener/background.js"
     ]
@@ -4278,7 +4278,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/lazy_events/new_event_in_new_version/v1/background.js"
     ]
@@ -4294,7 +4294,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/lazy_events/new_event_in_new_version/v2/background.js"
     ]
@@ -5062,7 +5062,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/override/history/background.js"
     ]
@@ -5094,7 +5094,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/page_action/basics/background.js"
     ]
@@ -5142,7 +5142,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/page_action/getters/background.js"
     ]
@@ -6200,7 +6200,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/runtime/update_terminated_extension/v1/background.js"
     ]
@@ -6951,7 +6951,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/service_worker/update_incognito_mode/v1/script.js"
     ]
@@ -6967,7 +6967,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/service_worker/update_incognito_mode/v2/script.js"
     ]
@@ -7079,7 +7079,7 @@
     ],
     "minMv": 3,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/service_worker/worker_based_background/console_error/service_worker_background.js"
     ]
@@ -7207,7 +7207,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/service_worker/worker_based_background/inspect/script.js"
     ]
@@ -7256,7 +7256,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/service_worker/worker_based_background/non_root_directory/js/service_worker_background.js"
     ]
@@ -8875,7 +8875,7 @@
     ],
     "minMv": 2,
     "maxMv": 2,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/chromium/trigger_actions/browser_action/background.js"
     ]
@@ -13547,7 +13547,7 @@
     ],
     "minMv": 2,
     "maxMv": 3,
-    "nativeCoop": false,
+    "nativeCoop": true,
     "scripts": [
       "corpus/firefox/shutdown_cleanup/test.js"
     ]

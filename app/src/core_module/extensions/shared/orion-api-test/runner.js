@@ -31,18 +31,26 @@ function loadScript(src, { module = false } = {}) {
 // hung suites report cleanly from inside the runner.
 function createIdleTimeout(ms) {
     let timer = null;
+    let started = false;
     let resolveTimeout;
     const promise = new Promise((resolve) => { resolveTimeout = resolve; });
     function arm() {
         clearTimeout(timer);
         timer = setTimeout(() => resolveTimeout("__timeout__"), ms);
     }
+    function start() {
+        started = true;
+        arm();
+    }
+    function reset() {
+        if (started) arm();
+    }
     function cancel() {
+        started = false;
         clearTimeout(timer);
         timer = null;
     }
-    arm();
-    return { promise, arm, cancel };
+    return { promise, start, reset, cancel };
 }
 
 // When embedded in the aggregate page (?embed=1, inside a hidden iframe),
@@ -122,7 +130,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         window.TestHarness.setSuite(entry.title);
         const idle = createIdleTimeout(SUITE_IDLE_TIMEOUT_MS);
         window.TestHarness.onResult = (r) => {
-            idle.arm();
+            idle.reset();
             if (EMBEDDED) postProgress(r);
         };
 
@@ -149,6 +157,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             // (our own listener is registered with { once: true }).
             document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
 
+            // Start the idle watchdog only after suite scripts finish loading so
+            // slow resource loads under parallel iframes don't pre-resolve it.
+            idle.start();
             const outcome = await Promise.race([window.TestHarness.session, idle.promise]);
             if (outcome === "__timeout__") {
                 window.TestHarness.recordUncaught(
