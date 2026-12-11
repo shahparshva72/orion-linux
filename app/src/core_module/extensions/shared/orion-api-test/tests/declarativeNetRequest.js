@@ -47,4 +47,21 @@ TestRunner.suite("declarativeNetRequest", (test) => {
             await update("updateDynamicRules", {removeRuleIds: [id]});
         }
     });
+
+    test("simulation rejects malformed response headers", async () => {
+        const cases = [
+            [{"@invalid": ["ok"]}, 'Invalid header name "@invalid".'],
+            [{header: "ok"}, 'Values for header "header" must be specified as a list.'],
+            [{header: ["not\nvalid"]}, 'Invalid header value for header "header".'],
+        ];
+        for (const [responseHeaders, expected] of cases) {
+            let error;
+            try {
+                await outcome({type: "image", responseHeaders});
+            } catch (caught) {
+                error = caught.message;
+            }
+            assertEqual(error, expected);
+        }
+    });
 });

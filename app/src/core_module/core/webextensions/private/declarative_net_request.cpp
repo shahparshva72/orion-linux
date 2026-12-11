@@ -223,10 +223,12 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
         if(request.responseHeaders !== undefined) {
             responseHeaders = new Map();
             for(const [header, values] of Object.entries(request.responseHeaders)) {
-                if(!/^[!#$%&'*+\-.^_\x60|~\w]+$/.test(header) || !Array.isArray(values)
-                    || values.some(value => typeof value !== "string" || /[\r\n\0]/.test(value))) {
-                    throw new Error("Invalid test request response headers.");
-                }
+                if(!/^[!#$%&'*+\-.^_\x60|~\w]+$/.test(header))
+                    throw new Error('Invalid header name "' + header + '".');
+                if(!Array.isArray(values))
+                    throw new Error('Values for header "' + header + '" must be specified as a list.');
+                if(values.some(value => typeof value !== "string" || /[\r\n\0]/.test(value)))
+                    throw new Error('Invalid header value for header "' + header + '".');
                 const key = header.toLowerCase();
                 responseHeaders.set(key, (responseHeaders.get(key) || []).concat(values));
             }
