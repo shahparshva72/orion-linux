@@ -74,6 +74,7 @@ public:
     void web_view_for_extension_popup(orion::ExtensionId extension_id, WebViewReply reply) override;
     bool show_extension_background_web_inspector(orion::ExtensionId extension_id) override;
     void update_background_pages(const WebExtensionBackgroundPagesChange& change) override;
+    bool apply_network_proxy_settings(const orion::bridge::NetworkProxySettings& settings) override;
     void register_scheme(
         const WebExtensionSchemeRegistration& registration,
         WebExtensionSchemeRequestHandler handler
@@ -500,6 +501,87 @@ WebExtensionWebViewFactoryImpl::register_scheme(
             delete static_cast<WebExtensionSchemeRequestHandler*>(user_data);
         }
     );
+}
+
+static bool
+is_valid_proxy_endpoint(const std::string& endpoint)
+{
+    UNIQUE_PTR(GUri, g_uri_unref) uri(g_uri_parse(endpoint.c_str(), G_URI_FLAGS_NONE, nullptr));
+    if(!uri) return false;
+    const auto* hostname = g_uri_get_host(uri.get());
+    if(!hostname || !*hostname) return false;
+    if(g_hostname_is_ip_address(hostname)) return true;
+
+    std::string_view host(hostname);
+    if(host.ends_with('.')) host.remove_suffix(1);
+    const auto dot = host.rfind('.');
+    const auto last_label = host.substr(dot == host.npos ? 0 : dot + 1);
+    if(last_label.starts_with("0x") || last_label.starts_with("0X")) {
+        return last_label.find_first_not_of("0123456789abcdefABCDEF", 2) != host.npos;
+    }
+    return !last_label.empty() && last_label.find_first_not_of("0123456789") != host.npos;
+}
+
+static bool
+is_ip_proxy_exclusion(const std::string& exclusion)
+{
+    if(g_hostname_is_ip_address(exclusion.c_str())) return true;
+    if(exclusion.find('/') != std::string::npos) {
+        UNIQUE_PTR(GInetAddressMask, g_object_unref) mask(
+            g_inet_address_mask_new_from_string(exclusion.c_str(), nullptr));
+        return bool(mask);
+    }
+    if(exclusion.find(':') == std::string::npos) return false;
+    const auto mock_uri = "http://" + exclusion;
+    UNIQUE_PTR(GUri, g_uri_unref) uri(g_uri_parse(mock_uri.c_str(), G_URI_FLAGS_NONE, nullptr));
+    const auto* host = uri ? g_uri_get_host(uri.get()) : nullptr;
+    return host && g_hostname_is_ip_address(host)
+        && (g_uri_get_port(uri.get()) > 0 || (exclusion.starts_with('[') && exclusion.ends_with(']')));
+}
+
+bool
+WebExtensionWebViewFactoryImpl::apply_network_proxy_settings(
+    const orion::bridge::NetworkProxySettings& settings)
+{
+    using Mode = orion::bridge::NetworkProxySettings::Mode;
+    auto* session = sync_network_session();
+    switch(settings.mode) {
+    case Mode::System:
+        webkit_network_session_set_proxy_settings(
+            session, WEBKIT_NETWORK_PROXY_MODE_DEFAULT, nullptr);
+        return true;
+    case Mode::Direct:
+        webkit_network_session_set_proxy_settings(
+            session, WEBKIT_NETWORK_PROXY_MODE_NO_PROXY, nullptr);
+        return true;
+    case Mode::Fixed:
+        if(!settings.default_proxy.empty()
+            && !is_valid_proxy_endpoint(settings.default_proxy))
+            return false;
+        for(const auto& [scheme, uri] : settings.scheme_proxies) {
+            if(!is_valid_proxy_endpoint(uri)) return false;
+        }
+        std::vector<const char*> bypass{
+            "localhost", "*.localhost", "127.0.0.0/8", "::1",
+            "169.254.0.0/16", "fe80::/10",
+        };
+        for(const auto& host : settings.bypass_hosts) {
+            if(!is_ip_proxy_exclusion(host)) return false;
+            bypass.push_back(host.c_str());
+        }
+        bypass.push_back(nullptr);
+        auto* proxy = webkit_network_proxy_settings_new(
+            settings.default_proxy.empty() ? nullptr : settings.default_proxy.c_str(),
+            bypass.data());
+        if(!proxy) return false;
+        for(const auto& [scheme, uri] : settings.scheme_proxies)
+            webkit_network_proxy_settings_add_proxy_for_scheme(proxy, scheme.c_str(), uri.c_str());
+        webkit_network_session_set_proxy_settings(
+            session, WEBKIT_NETWORK_PROXY_MODE_CUSTOM, proxy);
+        webkit_network_proxy_settings_free(proxy);
+        return true;
+    }
+    return false;
 }
 
 WebKitNetworkSession*

@@ -17,6 +17,7 @@
     "alarms",
     "tabs",
     "notifications",
-    "sidePanel"
+    "sidePanel",
+    "proxy"
   ]
 }

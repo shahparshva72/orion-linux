@@ -1,7 +1,10 @@
+(() => {
 "use strict";
 
-// Runs every suite in a corpus group (?group=Chromium|Firefox) on one page.
-// Each suite runs in a hidden iframe (runner.html?suite=..&embed=1) that
+// Runs every eligible suite in a corpus group (?group=Chromium|Firefox) on one
+// page, filtered by the current extension's manifest version and excluding
+// nativeCoop suites by default (?mv=2|3|all, ?includeNativeCoop=1 to override).
+// Each suite runs in a hidden iframe (embed_runner.html?suite=..&embed=1) that
 // isolates its globals and STREAMS each result row up via postMessage. A
 // worker pool runs CONCURRENCY suites at once, so a suite stuck on a timeout
 // only occupies its own worker — the other workers keep pulling later suites.
@@ -16,13 +19,15 @@
 // that per-iframe cost is what made high concurrency expensive.
 
 const CONCURRENCY = 16;
-const IDLE_TIMEOUT_MS = 15000;
+// Kept strictly above runner.js's idle timeout so the iframe reports its own
+// timeout cleanly; this only fires if the iframe itself fails to load or hangs.
+const IDLE_TIMEOUT_MS = 20000;
 
 function suiteOpts(suite) {
     return { suiteId: suite.id, scripts: suite.scripts, title: suite.title };
 }
 
-function runSuiteInIframe(suite, framesEl, onRow, onTimeout) {
+function runSuiteInIframe(suite, framesEl, onRow) {
     return new Promise((resolve) => {
         let done = false;
         let timer = null;
@@ -62,7 +67,11 @@ function runSuiteInIframe(suite, framesEl, onRow, onTimeout) {
         armTimer();
         // Pass the entry inline so the iframe skips loadCatalog()/index.json.
         const entryParam = encodeURIComponent(JSON.stringify({
-            id: suite.id, title: suite.title, type: suite.type, scripts: suite.scripts,
+            id: suite.id,
+            title: suite.title,
+            type: suite.type,
+            scripts: suite.scripts,
+            module: !!suite.module,
         }));
         iframe.src = `embed_runner.html?suite=${encodeURIComponent(suite.id)}&embed=1&entry=${entryParam}`;
         framesEl.appendChild(iframe);
@@ -70,19 +79,33 @@ function runSuiteInIframe(suite, framesEl, onRow, onTimeout) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-    const group = new URLSearchParams(location.search).get("group") || "Chromium";
+    const params = new URLSearchParams(location.search);
+    const group = params.get("group") || "Chromium";
+    const env = window.OrionEnv || { manifestVersion: 2 };
+    const mvParam = params.get("mv");
+    const manifestVersion = mvParam === "all"
+        ? null
+        : (mvParam ? (Number(mvParam) || env.manifestVersion) : env.manifestVersion);
+    const includeNativeCoop =
+        params.get("includeNativeCoop") === "1" || params.get("nativeCoop") === "1";
+
     const titleEl = document.getElementById("title");
     const summary = document.getElementById("summary");
     const table = document.getElementById("results");
     const framesEl = document.getElementById("frames");
 
     const catalog = await loadCatalog();
-    const suites = catalog.filter((s) => s.group === group);
-    titleEl.textContent = `${group} corpus — ${suites.length} suites`;
+    const groupTotal = catalog.filter((s) => s.group === group).length;
+    const suites = filterCorpusSuites(catalog, { group, manifestVersion, includeNativeCoop });
+    const mvLabel = manifestVersion != null ? ` (MV${manifestVersion})` : "";
+    const countLabel = suites.length === groupTotal
+        ? `${suites.length} suites`
+        : `${suites.length} of ${groupTotal} suites`;
+    titleEl.textContent = `${group} corpus${mvLabel} — ${countLabel}`;
 
     if (suites.length === 0) {
         summary.className = "fail";
-        summary.textContent = `No suites in group "${group}".`;
+        summary.textContent = `No eligible suites in group "${group}"${mvLabel}.`;
         return;
     }
 
@@ -160,3 +183,4 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     setSummary(summary, passed, failed, total, `${suites.length} suites`);
 });
+})();

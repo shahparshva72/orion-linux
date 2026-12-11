@@ -7,8 +7,8 @@
 <body>
   <!--
     Minimal runner used inside the aggregate page's hidden iframes. It loads
-    only what a corpus suite needs to run and stream results: the polyfill and
-    runner.js (which dynamically loads chrome_test_shim.js + the suite scripts).
+    only runner.js (test_extern.js is injected natively at document start, and
+    runner.js dynamically loads the suite scripts as classic or module scripts).
     No env/results_view/highlight/catalog and no table — results go to the
     parent via postMessage, so rendering here is skipped. Keeping this lean
     matters because every suite is its own iframe and each script load goes
