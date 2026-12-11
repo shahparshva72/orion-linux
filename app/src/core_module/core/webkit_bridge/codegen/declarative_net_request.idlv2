@@ -102,6 +102,11 @@ interface DeclarativeNetRequest {
     [Implementation=JavaScript("DeclarativeNetRequest.updateSessionRules")]
     function void updateSessionRules(DnrUpdateOptions options, DnrVoidCallback callback);
 
+    [Tags=Firefox]
+    [Implementation=JavaScript("DeclarativeNetRequest.testMatchOutcome")]
+    function Promise<object> testMatchOutcome(object request,
+        [Undefined=Missing] optional object options);
+    [Tags=Chrome]
     [Implementation=JavaScript("DeclarativeNetRequest.testMatchOutcome")]
     function Promise<object> testMatchOutcome(object request);
     [Tags=Chrome]

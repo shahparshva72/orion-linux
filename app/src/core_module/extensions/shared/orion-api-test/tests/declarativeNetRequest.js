@@ -64,4 +64,22 @@ TestRunner.suite("declarativeNetRequest", (test) => {
             assertEqual(error, expected);
         }
     });
+
+    if (!OrionApi.isChrome) {
+        test("Firefox simulation accepts an options dictionary", async () => {
+            const request = {url, type: "image"};
+            const match = api.declarativeNetRequest.testMatchOutcome;
+            const expected = await match(request);
+            assertDeepEqual(await match(request, {}), expected);
+            assertDeepEqual(await match(request, {includeOtherExtensions: false}), expected);
+            assertDeepEqual(await match(request, undefined), expected);
+            let error;
+            try {
+                await match(request, {includeOtherExtensions: true});
+            } catch (caught) {
+                error = caught.message;
+            }
+            assertEqual(error, "Cross-extension testMatchOutcome is not supported.");
+        });
+    }
 });

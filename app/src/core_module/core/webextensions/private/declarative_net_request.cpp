@@ -211,7 +211,9 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
         return url;
     }
 
-    async function match({args: {request}, invokeNative}) {
+    async function match({args: {request, options}, invokeNative}) {
+        if(options?.includeOtherExtensions)
+            throw new Error("Cross-extension testMatchOutcome is not supported.");
         const url = requestUrl(request.url, "URL");
         const initiator = request.initiator === undefined ? undefined : requestUrl(request.initiator, "initiator");
         const top = request.topUrl === undefined ? initiator : requestUrl(request.topUrl, "top URL");
@@ -275,7 +277,7 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
     }
 
     api["DeclarativeNetRequest.testMatchOutcome"] = context => {
-        const {request} = context.args;
+        const {request, options} = context.args;
         for(const property of ["url", "type"]) {
             if(request[property] === undefined)
                 throw new TypeError('Type error for parameter request (Property "' + property + '" is required)');
@@ -289,6 +291,8 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
         if(request.responseHeaders !== undefined && (request.responseHeaders === null
             || typeof request.responseHeaders !== "object" || Array.isArray(request.responseHeaders)))
             throw new TypeError('Type error for parameter request (Property "responseHeaders" must be an object)');
+        if(options?.includeOtherExtensions !== undefined && typeof options.includeOtherExtensions !== "boolean")
+            throw new TypeError('Type error for parameter options (Property "includeOtherExtensions" must be a boolean)');
         return match(context);
     };
 })()dnr" + std::to_string(max_dynamic_rules) + ", "
