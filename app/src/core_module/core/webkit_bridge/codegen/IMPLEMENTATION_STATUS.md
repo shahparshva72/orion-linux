@@ -241,6 +241,17 @@ described as "in memory" below is scoped to one `WebExtensionsRuntimeImpl`
   document IDs, implement both frame queries, and dispatch committed/history/
   fragment/error/completion events with extension and permission filtering.
 
+### `proxy.settings`
+
+- With the `proxy` permission, extension pages/background scripts can set,
+  read, and clear system, direct, and fixed proxy settings for their WebKitGTK
+  network session. Firefox manual settings support HTTP and SSL endpoints.
+- The override is session-local and is removed when its controlling extension
+  is unloaded. Chrome's regular and regular-only scopes are confined to the
+  current regular world; explicit incognito queries and scopes are unsupported.
+- PAC, auto-detect, bypass patterns outside WebKitGTK's supported formats
+  (such as Chrome's `<local>`), and `proxy.onRequest` are not implemented.
+
 ### `webRequest`
 
 - **Implemented:** generated event objects retain extension-scoped listener

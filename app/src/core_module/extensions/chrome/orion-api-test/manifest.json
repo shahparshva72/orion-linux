@@ -16,6 +16,7 @@
     "storage",
     "alarms",
     "tabs",
-    "notifications"
+    "notifications",
+    "proxy"
   ]
 }

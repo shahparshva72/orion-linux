@@ -497,6 +497,7 @@ WebExtensionsRuntimeImpl::add_extension(const ExtensionDto& extension)
         : nullptr;
     if(!runtime) co_return nullptr;
     auto ext = make_extension(extension.id, resources, api->debug_mode());
+    static_cast<ProxySettingsImpl*>(runtime)->clear_extension(extension.id.value);
     runtime->m_extensions[extension.id] = ext;
     co_return ext;
 }
@@ -506,6 +507,7 @@ WebExtensionsRuntimeImpl::remove_extension(const ExtensionId& extension_id)
 {
     if(m_extensions.erase(extension_id)) {
         static_cast<ContextMenusV2Impl*>(this)->clear_extension(extension_id.value);
+        static_cast<ProxySettingsImpl*>(this)->clear_extension(extension_id.value);
         log_debug("WebExtensionsRuntime> Removed extension {%s}", extension_id.value.c_str());
         return true;
     }
@@ -622,6 +624,8 @@ WebExtensionsRuntimeImpl::reload_extension(const ExtensionId& extension_id)
 void WebExtensionsRuntimeImpl::clear_extensions()
 {
     static_cast<ContextMenusV2Impl*>(this)->clear_all();
+    for(const auto& [extension_id, extension] : m_extensions)
+        static_cast<ProxySettingsImpl*>(this)->clear_extension(extension_id.value);
     m_extensions.clear();
 }
 

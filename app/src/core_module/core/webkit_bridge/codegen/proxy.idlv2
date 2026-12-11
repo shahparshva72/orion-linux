@@ -1,0 +1,48 @@
+[AdditionalProperties=false]
+dictionary ProxyGetDetails {
+    optional boolean incognito;
+};
+
+[AdditionalProperties=false]
+dictionary ProxyClearDetails {
+    optional string scope;
+};
+
+[AdditionalProperties=false]
+dictionary ProxySetDetails {
+    object value;
+    optional string scope;
+};
+
+[AdditionalProperties=false]
+dictionary ProxySetting {
+    object value;
+    string levelOfControl;
+};
+
+callback ProxyGetCallback = void(ProxySetting setting);
+callback ProxyVoidCallback = void();
+
+[Tags=Chrome,BackgroundScript,ExtensionPage]
+[Permissions=proxy]
+[Global="proxy.settings"]
+interface ChromeProxySettings {
+    function Promise<ProxySetting> get(ProxyGetDetails details);
+    function void get(ProxyGetDetails details, ProxyGetCallback callback);
+    function Promise<void> set(ProxySetDetails details);
+    function void set(ProxySetDetails details, ProxyVoidCallback callback);
+    function Promise<void> clear(ProxyClearDetails details);
+    function void clear(ProxyClearDetails details, ProxyVoidCallback callback);
+};
+
+[Tags=Firefox,BackgroundScript,ExtensionPage]
+[Permissions=proxy]
+[Global="proxy.settings"]
+interface FirefoxProxySettings {
+    [Implementation=Native("getFirefox")]
+    function Promise<ProxySetting> get(ProxyGetDetails details);
+    [Implementation=Native("setFirefox")]
+    function Promise<boolean> set(ProxySetDetails details);
+    [Implementation=Native("clearFirefox")]
+    function Promise<boolean> clear(ProxyClearDetails details);
+};

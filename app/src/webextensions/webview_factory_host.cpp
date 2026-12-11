@@ -74,6 +74,7 @@ public:
     void web_view_for_extension_popup(orion::ExtensionId extension_id, WebViewReply reply) override;
     bool show_extension_background_web_inspector(orion::ExtensionId extension_id) override;
     void update_background_pages(const WebExtensionBackgroundPagesChange& change) override;
+    bool apply_network_proxy_settings(const orion::bridge::NetworkProxySettings& settings) override;
     void register_scheme(
         const WebExtensionSchemeRegistration& registration,
         WebExtensionSchemeRequestHandler handler
@@ -500,6 +501,49 @@ WebExtensionWebViewFactoryImpl::register_scheme(
             delete static_cast<WebExtensionSchemeRequestHandler*>(user_data);
         }
     );
+}
+
+bool
+WebExtensionWebViewFactoryImpl::apply_network_proxy_settings(
+    const orion::bridge::NetworkProxySettings& settings)
+{
+    using Mode = orion::bridge::NetworkProxySettings::Mode;
+    auto* session = sync_network_session();
+    switch(settings.mode) {
+    case Mode::System:
+        webkit_network_session_set_proxy_settings(
+            session, WEBKIT_NETWORK_PROXY_MODE_DEFAULT, nullptr);
+        return true;
+    case Mode::Direct:
+        webkit_network_session_set_proxy_settings(
+            session, WEBKIT_NETWORK_PROXY_MODE_NO_PROXY, nullptr);
+        return true;
+    case Mode::Fixed:
+        if(!settings.default_proxy.empty()
+            && !g_uri_is_valid(settings.default_proxy.c_str(), G_URI_FLAGS_NONE, nullptr))
+            return false;
+        for(const auto& [scheme, uri] : settings.scheme_proxies) {
+            if(!g_uri_is_valid(uri.c_str(), G_URI_FLAGS_NONE, nullptr)) return false;
+        }
+        std::vector<const char*> bypass{
+            "localhost", "*.localhost", "127.0.0.0/8", "::1",
+            "169.254.0.0/16", "fe80::/10",
+        };
+        for(const auto& host : settings.bypass_hosts)
+            bypass.push_back(host.c_str());
+        bypass.push_back(nullptr);
+        auto* proxy = webkit_network_proxy_settings_new(
+            settings.default_proxy.empty() ? nullptr : settings.default_proxy.c_str(),
+            bypass.data());
+        if(!proxy) return false;
+        for(const auto& [scheme, uri] : settings.scheme_proxies)
+            webkit_network_proxy_settings_add_proxy_for_scheme(proxy, scheme.c_str(), uri.c_str());
+        webkit_network_session_set_proxy_settings(
+            session, WEBKIT_NETWORK_PROXY_MODE_CUSTOM, proxy);
+        webkit_network_proxy_settings_free(proxy);
+        return true;
+    }
+    return false;
 }
 
 WebKitNetworkSession*

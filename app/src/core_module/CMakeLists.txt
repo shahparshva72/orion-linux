@@ -154,6 +154,7 @@ add_interface_v2(
     core/webkit_bridge/codegen/contextmenus.idlv2
     core/webkit_bridge/codegen/runtime.idlv2
     core/webkit_bridge/codegen/permissions.idlv2
+    core/webkit_bridge/codegen/proxy.idlv2
     core/webkit_bridge/codegen/extension.idlv2
     core/webkit_bridge/codegen/webrequest.idlv2
     core/webkit_bridge/codegen/tabs.idlv2
@@ -218,6 +219,7 @@ add_library(orion_core ${_orion_core_lib_type}
     core/webextensions/private/action_v2.cpp
     core/webextensions/private/extension_api.cpp
     core/webextensions/private/permissions.cpp
+    core/webextensions/private/proxy.cpp
     core/webextensions/private/runtime.cpp
     core/webextensions/private/webrequest_v2.cpp
     core/webextensions/private/tabs_v2.cpp

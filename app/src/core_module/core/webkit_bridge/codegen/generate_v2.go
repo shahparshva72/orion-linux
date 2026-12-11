@@ -2696,13 +2696,25 @@ func generateJSFragment(
 		if err != nil {
 			return "", err
 		}
+		installParents := func(root string) {
+			path := "window." + root
+			parts := strings.Split(iface.Global, ".")
+			for _, part := range parts[:len(parts)-1] {
+				path += "." + part
+				fmt.Fprintf(&sb, "    %s ||= {};\n", path)
+			}
+		}
 		if shared {
+			installParents("chrome")
+			installParents("browser")
 			fmt.Fprintf(&sb, "    window.chrome.%s = window.browser.%s = create%s();\n", iface.Global, iface.Global, iface.Name)
 		} else {
 			if chromeVisible {
+				installParents("chrome")
 				fmt.Fprintf(&sb, "    window.chrome.%s = create%sChrome();\n", iface.Global, iface.Name)
 			}
 			if firefoxVisible {
+				installParents("browser")
 				fmt.Fprintf(&sb, "    window.browser.%s = create%sFirefox();\n", iface.Global, iface.Name)
 			}
 		}
