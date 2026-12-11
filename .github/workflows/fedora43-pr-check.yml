@@ -28,7 +28,7 @@ jobs:
           python3 python3-gobject golang git ruby gperf unifdef gettext \
           gobject-introspection-devel gi-docgen cairo-devel fontconfig-devel pango-devel \
           libcurl-devel openssl-devel libgcrypt-devel libtasn1-devel libxml2-devel \
-          sqlite-devel libsoup3-devel \
+          sqlite-devel libsoup3-devel libpsl-devel re2-devel \
           libxslt-devel libdrm-devel mesa-libgbm-devel woff2-devel libmanette-devel \
           flite-devel enchant2-devel libjxl-devel hyphen-devel libavif-devel \
           systemd-devel libseccomp-devel gstreamer1-devel \

@@ -3,7 +3,12 @@
 #include <algorithm>
 #include <set>
 
+#include <libpsl.h>
+#include <re2/re2.h>
+
 #include <core/webkit_bridge.h>
+#include <core/webextensions/extension.h>
+#include <core/webextensions/runtime.h>
 
 namespace WebExtensions {
 
@@ -11,9 +16,53 @@ namespace {
 
 constexpr char storage_area[] = "declarativeNetRequest";
 constexpr char storage_key[] = "dynamicRules";
-constexpr int max_dynamic_rules = 5000;
+constexpr int max_chrome_dynamic_rules = 30000;
+constexpr int max_unsafe_dynamic_rules = 5000;
+constexpr int max_firefox_dynamic_rules = 5000;
 constexpr int max_session_rules = 5000;
 constexpr int max_regex_rules = 1000;
+
+bool
+is_chrome(const WebExtension* extension)
+{
+    return extension && extension->manifest_uri().value_or("").starts_with("chrome-extension:");
+}
+
+orion::ExtensionStorageAreas::GetQuery
+dynamic_rule_query(const std::string& extension_id)
+{
+    return {
+        .extension_id = orion::ExtensionId(extension_id),
+        .storage_id = storage_area,
+        .key_values = {{.key = storage_key}},
+    };
+}
+
+std::string
+registrable_domain(std::string host)
+{
+    if(host.ends_with('.')) host.pop_back();
+    const bool ipv4 = std::ranges::all_of(host, [](char ch) {
+        return ch == '.' || (ch >= '0' && ch <= '9');
+    });
+    if(!host.empty() && !ipv4 && host.front() != '[') {
+        if(const auto* domain = psl_registrable_domain(psl_builtin(), host.c_str())) return domain;
+    }
+    return host;
+}
+
+RE2::Options
+regex_options(const v2::DnrRuleStorage& rule)
+{
+    RE2::Options options;
+    options.set_log_errors(false);
+    options.set_case_sensitive(rule.condition.isUrlFilterCaseSensitive.value_or(false));
+    const auto redirect = rule.action.redirect
+        ? rule.action.redirect->to_object() : rfl::Generic().to_object();
+    options.set_never_capture(!redirect || redirect.value().count("regexSubstitution") == 0);
+    options.set_max_mem(2048);
+    return options;
+}
 
 std::optional<std::vector<int>>
 filter_ids(const v2::DnrRuleFilter* filter)
@@ -25,10 +74,10 @@ filter_ids(const v2::DnrRuleFilter* filter)
 } // namespace
 
 std::string
-DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
+DeclarativeNetRequestImpl::script_source_for_extension(WebExtension* extension)
 {
     return R"dnr(
-(function(maxDynamicRules, maxSessionRules, maxRegexRules) {
+(function(isChrome, maxDynamicRules, maxUnsafeDynamicRules, maxSessionRules, maxRegexRules) {
     const api = window.__webextensions_v2_implementations__ =
         window.__webextensions_v2_implementations__ || {};
     const dynamicId = "_dynamic";
@@ -44,6 +93,7 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
     api["DeclarativeNetRequest.dynamicRulesetId"] = () => dynamicId;
     api["DeclarativeNetRequest.sessionRulesetId"] = () => sessionId;
     api["DeclarativeNetRequest.maxDynamicRules"] = () => maxDynamicRules;
+    api["DeclarativeNetRequest.maxUnsafeDynamicRules"] = () => isChrome ? maxUnsafeDynamicRules : undefined;
     api["DeclarativeNetRequest.maxSessionRules"] = () => maxSessionRules;
     api["DeclarativeNetRequest.maxRegexRules"] = () => maxRegexRules;
 
@@ -93,7 +143,7 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
 
     const update = session => async ({args: {options}, invokeNative}) => {
         for(const {id, condition} of options.addRules || []) {
-            if(condition.regexFilter !== undefined) {
+            if(!isChrome && condition.regexFilter !== undefined) {
                 try {
                     new RegExp(condition.regexFilter, condition.isUrlFilterCaseSensitive ? "" : "i");
                 } catch {
@@ -146,8 +196,8 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
     };
     const matchesHeaders = (headers, condition) => {
         const values = headers.get(condition.header.toLowerCase());
-        return values !== undefined
-            && (!condition.excludedValues
+        if(values === undefined) return false;
+        return (!condition.excludedValues
                 || !values.some(value => condition.excludedValues.some(pattern => matchesHeaderValue(value, pattern))))
             && (!condition.values
                 || values.some(value => condition.values.some(pattern => matchesHeaderValue(value, pattern))));
@@ -168,14 +218,26 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
     const actionRanks = {redirect: 1, upgradeScheme: 2, block: 3, allowAllRequests: 4, allow: 5};
     const navigations = ["main_frame", "sub_frame"];
     const supportedSchemes = ["http:", "https:", "ws:", "wss:", "ftp:", "file:"];
+    const comparesRules = (a, b) => b.priority - a.priority
+        || (actionRanks[b.type] ?? 0) - (actionRanks[a.type] ?? 0)
+        || (a.rulesetId === b.rulesetId ? a.ruleId - b.ruleId : a.rulesetId === sessionId ? -1 : 1);
+    const isAllow = rule => rule?.type === "allow" || rule?.type === "allowAllRequests";
+    const terminalRule = rules => rules.find(rule => rule.type !== "modifyHeaders");
+
+    const effectiveRules = (rules, terminal) => {
+        if(terminal && !isAllow(terminal)) return [terminal];
+        const headers = rules.filter(rule => rule.type === "modifyHeaders"
+            && (!terminal || rule.priority > terminal.priority));
+        return terminal && (!isChrome || headers.length === 0) ? [terminal, ...headers] : headers;
+    };
 
     const matchesCondition = (condition, request) => {
-        const {url, initiator, top, type, method, tabId, responseHeaders} = request;
+        const {url, initiator, top, type, method, tabId, responseHeaders, firstParty} = request;
         const host = url.hostname;
         const from = initiator?.hostname || "";
         if(condition.urlFilter && !urlFilterMatches(url, condition.urlFilter, condition.isUrlFilterCaseSensitive))
             return false;
-        if(condition.regexFilter) {
+        if(!isChrome && condition.regexFilter) {
             const regex = new RegExp(condition.regexFilter, condition.isUrlFilterCaseSensitive ? "" : "i");
             if(!regex.test(url.href)) return false;
         }
@@ -191,13 +253,12 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
             return false;
         }
         if(condition.domainType === "firstParty" || condition.domainType === "thirdParty") {
-            const sameDomain = domainMatches(host, from) || domainMatches(from, host);
-            if(sameDomain !== (condition.domainType === "firstParty")) return false;
+            if(firstParty !== (condition.domainType === "firstParty")) return false;
         }
         return (!condition.responseHeaders
-                || (responseHeaders && condition.responseHeaders.some(header => matchesHeaders(responseHeaders, header))))
+                || condition.responseHeaders.some(header => matchesHeaders(responseHeaders, header)))
             && (!condition.excludedResponseHeaders
-                || (responseHeaders && !condition.excludedResponseHeaders.some(header => matchesHeaders(responseHeaders, header))));
+                || !condition.excludedResponseHeaders.some(header => matchesHeaders(responseHeaders, header)));
     };
 
     function requestUrl(value, label) {
@@ -221,9 +282,8 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
         if(!Number.isInteger(tabId) || tabId < -1 || tabId > 2147483647)
             throw new Error("Invalid test request tab ID.");
 
-        let responseHeaders;
+        const responseHeaders = new Map();
         if(request.responseHeaders !== undefined) {
-            responseHeaders = new Map();
             for(const [header, values] of Object.entries(request.responseHeaders)) {
                 if(!/^[!#$%&'*+\-.^_\x60|~\w]+$/.test(header))
                     throw new Error('Invalid header name "' + header + '".');
@@ -241,10 +301,14 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
             || (initiator && !supportedSchemes.includes(initiator.protocol) && !ownInitiator)) {
             return {matchedRules: []};
         }
-        const details = {url, initiator, top, tabId, responseHeaders, type: request.type,
-            method: request.method === undefined ? "get" : request.method.toLowerCase()};
-        const rulesets = await invokeNative("rulesForMatch", {});
-        const matchingRules = [];
+        const nativeArgs = {url: url.href, host: url.hostname};
+        if(initiator) nativeArgs.initiatorHost = initiator.hostname;
+        const {firstParty, rulesets} = await invokeNative("rulesForMatch", nativeArgs);
+        const method = !isChrome || ["http:", "https:"].includes(url.protocol)
+            ? (request.method ?? "get").toLowerCase() : undefined;
+        const details = {url, initiator, top, tabId, responseHeaders, firstParty, type: request.type, method};
+        const beforeRequest = [];
+        const afterResponse = [];
         let origins;
         for(const [rulesetId, rules] of Object.entries(rulesets)) {
             for(const rule of rules) {
@@ -256,22 +320,23 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
                         || (initiator && !navigations.includes(request.type) && !hasHostPermission(initiator, origins)))
                         continue;
                 }
-                matchingRules.push({ruleId: rule.id, rulesetId, priority: rule.priority ?? 1, type});
+                const phase = rule.condition.responseHeaders || rule.condition.excludedResponseHeaders
+                    ? afterResponse : beforeRequest;
+                phase.push({ruleId: rule.id, rulesetId, priority: rule.priority ?? 1, type});
             }
         }
-        matchingRules.sort((a, b) => b.priority - a.priority
-            || (actionRanks[b.type] ?? 0) - (actionRanks[a.type] ?? 0)
-            || (a.rulesetId === b.rulesetId ? a.ruleId - b.ruleId : a.rulesetId === sessionId ? -1 : 1));
-        const terminal = matchingRules.find(rule => rule.type !== "modifyHeaders");
-        const headers = matchingRules.filter(rule => rule.type === "modifyHeaders");
+        beforeRequest.sort(comparesRules);
+        afterResponse.sort(comparesRules);
+        const terminal = terminalRule(beforeRequest);
         let effective;
-        if(!terminal) effective = headers;
-        else if(terminal.type === "allow" || terminal.type === "allowAllRequests") {
-            effective = headers.filter(rule => rule.priority > terminal.priority);
-            if(location.protocol === "moz-extension:") effective.unshift(terminal);
-            else if(effective.length === 0) effective.push(terminal);
-        } else {
+        if(terminal && !isAllow(terminal)) {
             effective = [terminal];
+        } else {
+            const responseRules = terminal ? afterResponse.filter(rule => rule.priority > terminal.priority)
+                : afterResponse;
+            const responseTerminal = terminalRule(responseRules);
+            effective = effectiveRules([...beforeRequest, ...responseRules].sort(comparesRules),
+                responseTerminal ?? terminal);
         }
         return {matchedRules: effective.map(({ruleId, rulesetId}) => ({ruleId, rulesetId}))};
     }
@@ -295,7 +360,9 @@ DeclarativeNetRequestImpl::script_source_for_extension(WebExtension*)
             throw new TypeError('Type error for parameter options (Property "includeOtherExtensions" must be a boolean)');
         return match(context);
     };
-})()dnr" + std::to_string(max_dynamic_rules) + ", "
+})()dnr" + std::string(is_chrome(extension) ? "true" : "false") + ", "
+        + std::to_string(is_chrome(extension) ? max_chrome_dynamic_rules : max_firefox_dynamic_rules) + ", "
+        + std::to_string(max_unsafe_dynamic_rules) + ", "
         + std::to_string(max_session_rules) + ", " + std::to_string(max_regex_rules) + ");";
 }
 
@@ -306,101 +373,20 @@ DeclarativeNetRequestImpl::set_profile_world(
     m_profile_world = std::move(profile_world);
 }
 
-void
-DeclarativeNetRequestImpl::with_dynamic_rules(
-    const std::string& extension_id, RuleOperation operation)
+std::optional<DeclarativeNetRequestImpl::RuleSet>
+DeclarativeNetRequestImpl::decode_dynamic_rules(const std::optional<std::string>& value)
 {
-    auto& state = m_rules[extension_id];
-    state.pending.push_back(std::move(operation));
-    if(state.pending.size() != 1) return;
-    load_dynamic_rules(extension_id, m_profile_world);
-}
-
-void
-DeclarativeNetRequestImpl::finish_dynamic_operation(const std::string& extension_id)
-{
-    auto& state = m_rules.at(extension_id);
-    state.pending.pop_front();
-    if(state.pending.empty()) {
-        state.dynamic.reset();
-        return;
-    }
-    auto run = std::move(state.pending.front());
-    run(state.dynamic ? &*state.dynamic : nullptr,
-        [this, extension_id] { finish_dynamic_operation(extension_id); });
-}
-
-detached_task
-DeclarativeNetRequestImpl::load_dynamic_rules(
-    std::string extension_id, std::weak_ptr<orion::bridge::ProfileWorld> profile_world)
-{
-    auto world = profile_world.lock();
-    if(!world) co_return;
-    const std::weak_ptr lifetime(m_lifetime);
-    auto* api = &world->core_api();
-    world.reset();
-    orion::ExtensionStorageAreas::GetQuery query{
-        .extension_id = orion::ExtensionId(extension_id),
-        .storage_id = storage_area,
-        .key_values = {{.key = storage_key}},
-    };
-    auto reply = co_await async(invoke(api, &orion::CoreApi::extension_storage_areas_get), query);
-    world = profile_world.lock();
-    if(!world || lifetime.expired()) co_return;
-
-    auto& state = m_rules.at(extension_id);
-    if(!reply.err) {
-        if(reply.key_values.empty() || !reply.key_values.front().value) {
-            state.dynamic.emplace();
-        } else {
-            auto decoded = rfl::json::read<std::vector<v2::DnrRuleStorage>>(
-                *reply.key_values.front().value);
-            if(decoded) {
-                state.dynamic.emplace();
-                for(auto& rule : decoded.value()) {
-                    state.dynamic->emplace(rule.id, std::move(rule));
-                }
-            }
-        }
-    }
-    auto run = std::move(state.pending.front());
-    run(state.dynamic ? &*state.dynamic : nullptr,
-        [this, extension_id] { finish_dynamic_operation(extension_id); });
-}
-
-detached_task
-DeclarativeNetRequestImpl::save_dynamic_rules(
-    v2::Promise<void> promise, RuleSet* target, RuleSet rules,
-    std::function<void()> done, std::weak_ptr<orion::bridge::ProfileWorld> profile_world)
-{
-    auto world = profile_world.lock();
-    if(!world) co_return;
-    const std::weak_ptr lifetime(m_lifetime);
-    std::vector<v2::DnrRuleStorage> data;
-    data.reserve(rules.size());
-    for(const auto& [id, rule] : rules) data.push_back(rule);
-    auto* api = &world->core_api();
-    world.reset();
-    orion::ExtensionStorageAreas::SetQuery query{
-        .extension_id = orion::ExtensionId(promise.extension_id()),
-        .storage_id = storage_area,
-        .key_values = {{.key = storage_key, .value = rfl::json::write(data)}},
-    };
-    auto reply = co_await async(invoke(api, &orion::CoreApi::extension_storage_areas_set), query);
-    world = profile_world.lock();
-    if(!world || lifetime.expired()) co_return;
-    if(reply.err) {
-        promise.reject("Unable to save dynamic rules.");
-    } else {
-        *target = std::move(rules);
-        promise.resolve();
-    }
-    done();
+    RuleSet rules;
+    if(!value) return rules;
+    auto decoded = rfl::json::read<std::vector<v2::DnrRuleStorage>>(*value);
+    if(!decoded) return std::nullopt;
+    for(auto& rule : decoded.value()) rules.emplace(rule.id, std::move(rule));
+    return rules;
 }
 
 std::optional<std::string>
 DeclarativeNetRequestImpl::apply_update(
-    RuleSet& rules, bool session, const v2::DnrUpdateOptionsStorage& options)
+    RuleSet& rules, bool session, bool chrome, const v2::DnrUpdateOptionsStorage& options)
 {
     if(options.removeRuleIds) {
         for(int id : *options.removeRuleIds) rules.erase(id);
@@ -413,15 +399,54 @@ DeclarativeNetRequestImpl::apply_update(
             if(rule.condition.regexFilter && rule.condition.urlFilter) {
                 return "A rule cannot specify both urlFilter and regexFilter.";
             }
+            if(chrome && rule.condition.regexFilter) {
+                const RE2 regex(*rule.condition.regexFilter, regex_options(rule));
+                if(regex.error_code() == RE2::ErrorPatternTooLarge) {
+                    return "Rule with id " + std::to_string(rule.id)
+                        + " was skipped as the \"regexFilter\" value exceeded the 2KB memory limit when compiled. Learn more: "
+                        + "https://developer.chrome.com/docs/extensions/reference/api/declarativeNetRequest#regex-rules";
+                }
+                if(!regex.ok()) {
+                    return "Rule with id " + std::to_string(rule.id) + " has an invalid regexFilter.";
+                }
+            }
+            if(rule.action.type == "redirect") {
+                const auto redirect = rule.action.redirect
+                    ? rule.action.redirect->to_object() : rfl::Generic().to_object();
+                if(!redirect || !std::ranges::any_of(redirect.value(), [](const auto& entry) {
+                    const auto& [key, value] = entry;
+                    if(key == "transform") return value.to_object().has_value();
+                    if(key == "url" || key == "extensionPath" || key == "regexSubstitution") {
+                        const auto target = value.to_string();
+                        return target && !target.value().empty();
+                    }
+                    return false;
+                })) {
+                    return "A redirect rule must specify a target.";
+                }
+            }
+            if(rule.action.type == "modifyHeaders"
+                && (!rule.action.requestHeaders || rule.action.requestHeaders->empty())
+                && (!rule.action.responseHeaders || rule.action.responseHeaders->empty())) {
+                return "A modifyHeaders rule must specify at least one header operation.";
+            }
             if(!rules.emplace(rule.id, rule).second) {
                 return "Rule with id " + std::to_string(rule.id) + " does not have a unique ID.";
             }
         }
     }
-    if(std::cmp_greater(rules.size(), session ? max_session_rules : max_dynamic_rules)) {
+    const int limit = session ? max_session_rules
+        : chrome ? max_chrome_dynamic_rules : max_firefox_dynamic_rules;
+    if(std::cmp_greater(rules.size(), limit)) {
         return session
             ? "Number of rules in ruleset \"_session\" exceeds MAX_NUMBER_OF_SESSION_RULES."
             : "Number of rules in ruleset \"_dynamic\" exceeds MAX_NUMBER_OF_DYNAMIC_RULES.";
+    }
+    if(!session && chrome && std::ranges::count_if(rules, [](const auto& entry) {
+        const auto& action = entry.second.action.type;
+        return action == "redirect" || action == "modifyHeaders";
+    }) > max_unsafe_dynamic_rules) {
+        return "Number of unsafe dynamic rules exceeds the limit.";
     }
     auto regex_count = std::ranges::count_if(rules, [](const auto& entry) {
         return entry.second.condition.regexFilter.has_value();
@@ -439,10 +464,18 @@ DeclarativeNetRequestImpl::updateRules(
 {
     auto update = v2::to_storage(options);
     const auto extension_id = promise.extension_id();
+    const auto world = m_profile_world.lock();
+    const auto extension = world && world->runtime()
+        ? world->runtime()->extension_for_id(orion::ExtensionId(extension_id)) : nullptr;
+    if(!extension) {
+        promise.reject("Unable to identify the extension.");
+        return;
+    }
+    const bool chrome = is_chrome(extension.get());
     if(session) {
-        auto& current = m_rules[extension_id].session;
+        auto& current = m_session_rules[extension_id];
         auto next = current;
-        if(auto error = apply_update(next, true, update)) {
+        if(auto error = apply_update(next, true, chrome, update)) {
             promise.reject(*error);
             return;
         }
@@ -450,22 +483,20 @@ DeclarativeNetRequestImpl::updateRules(
         promise.resolve();
         return;
     }
-    with_dynamic_rules(extension_id,
-        [this, promise = std::move(promise), update = std::move(update)](
-            RuleSet* current, std::function<void()> done) mutable {
-            if(!current) {
-                promise.reject("Unable to load dynamic rules.");
-            } else {
-                auto next = *current;
-                if(auto error = apply_update(next, false, update)) {
-                    promise.reject(*error);
-                } else {
-                    save_dynamic_rules(std::move(promise), current, std::move(next),
-                        std::move(done), m_profile_world);
-                    return;
-                }
-            }
-            done();
+    world->core_api().extension_storage_area_transform(dynamic_rule_query(extension_id),
+        [chrome, update = std::move(update)](std::optional<std::string>& value) -> orion::Error {
+            auto rules = decode_dynamic_rules(value);
+            if(!rules) RAISE(orion::ErrorCode::invalid_format, "Unable to load dynamic rules.");
+            if(auto error = apply_update(*rules, false, chrome, update))
+                RAISE(orion::ErrorCode::argument, "%s", error->c_str());
+            std::vector<v2::DnrRuleStorage> data;
+            data.reserve(rules->size());
+            for(auto& [id, rule] : *rules) data.push_back(std::move(rule));
+            value = rfl::json::write(data);
+            SUCCEED();
+        }, [promise = std::move(promise)](orion::Error error) {
+            if(error) promise.reject(error.message());
+            else promise.resolve();
         });
 }
 
@@ -493,44 +524,87 @@ void
 DeclarativeNetRequestImpl::getDynamicRules(
     v2::Promise<std::vector<v2::DnrRule>> promise, const v2::DnrRuleFilter* filter)
 {
-    const auto extension_id = promise.extension_id();
-    with_dynamic_rules(extension_id, [promise = std::move(promise), ids = filter_ids(filter)](
-        RuleSet* rules, std::function<void()> done) {
-        if(rules) resolve_rules(promise, *rules, ids);
-        else promise.reject("Unable to load dynamic rules.");
-        done();
-    });
+    get_dynamic_rules(std::move(promise), filter_ids(filter));
+}
+
+detached_task
+DeclarativeNetRequestImpl::get_dynamic_rules(
+    v2::Promise<std::vector<v2::DnrRule>> promise, std::optional<std::vector<int>> ids)
+{
+    const auto world = m_profile_world.lock();
+    if(!world) {
+        promise.reject("Unable to load dynamic rules.");
+        co_return;
+    }
+    auto query = dynamic_rule_query(promise.extension_id());
+    auto reply = co_await async(invoke(&world->core_api(), &orion::CoreApi::extension_storage_areas_get), query);
+    auto rules = reply.err ? std::nullopt
+        : decode_dynamic_rules(reply.key_values.empty() ? std::nullopt : reply.key_values.front().value);
+    if(rules) resolve_rules(promise, *rules, ids);
+    else promise.reject("Unable to load dynamic rules.");
 }
 
 void
 DeclarativeNetRequestImpl::getSessionRules(
     v2::Promise<std::vector<v2::DnrRule>> promise, const v2::DnrRuleFilter* filter)
 {
-    resolve_rules(promise, m_rules[promise.extension_id()].session, filter_ids(filter));
+    resolve_rules(promise, m_session_rules[promise.extension_id()], filter_ids(filter));
 }
 
 void
-DeclarativeNetRequestImpl::rulesForMatch(v2::Promise<rfl::Generic> promise)
+DeclarativeNetRequestImpl::rulesForMatch(
+    v2::Promise<rfl::Generic> promise, const std::string& url,
+    const std::string& host, const std::string* initiator_host)
 {
-    const auto extension_id = promise.extension_id();
-    with_dynamic_rules(extension_id, [this, promise = std::move(promise)](
-        RuleSet* rules, std::function<void()> done) {
-        if(!rules) {
-            promise.reject("Unable to load dynamic rules.");
-        } else {
-            rfl::Generic::Object result;
-            const auto append = [&result](const char* ruleset_id, const RuleSet& ruleset) {
-                std::vector<v2::DnrRuleStorage> data;
-                data.reserve(ruleset.size());
-                for(const auto& [id, rule] : ruleset) data.push_back(rule);
-                result[ruleset_id] = rfl::json::read<rfl::Generic>(rfl::json::write(data)).value();
-            };
-            append("_dynamic", *rules);
-            append("_session", m_rules.at(promise.extension_id()).session);
-            promise.resolve(rfl::Generic(std::move(result)));
+    rules_for_match(std::move(promise), url, host,
+        initiator_host ? std::optional<std::string>(*initiator_host) : std::nullopt);
+}
+
+detached_task
+DeclarativeNetRequestImpl::rules_for_match(
+    v2::Promise<rfl::Generic> promise, std::string url, std::string host,
+    std::optional<std::string> initiator_host)
+{
+    auto world = m_profile_world.lock();
+    const auto extension = world && world->runtime()
+        ? world->runtime()->extension_for_id(orion::ExtensionId(promise.extension_id())) : nullptr;
+    if(!extension) {
+        promise.reject("Unable to identify the extension.");
+        co_return;
+    }
+    const bool chrome = is_chrome(extension.get());
+    auto* api = &world->core_api();
+    world.reset();
+    const std::weak_ptr lifetime(m_lifetime);
+    auto query = dynamic_rule_query(promise.extension_id());
+    auto reply = co_await async(invoke(api, &orion::CoreApi::extension_storage_areas_get), query);
+    if(lifetime.expired()) co_return;
+    auto rules = reply.err ? std::nullopt
+        : decode_dynamic_rules(reply.key_values.empty() ? std::nullopt : reply.key_values.front().value);
+    if(!rules) {
+        promise.reject("Unable to load dynamic rules.");
+        co_return;
+    }
+    rfl::Generic::Object rulesets;
+    const auto append = [&](const char* ruleset_id, const RuleSet& ruleset) {
+        std::vector<v2::DnrRuleStorage> data;
+        data.reserve(ruleset.size());
+        for(const auto& [id, rule] : ruleset) {
+            if(chrome && rule.condition.regexFilter
+                && !RE2::PartialMatch(url, RE2(*rule.condition.regexFilter, regex_options(rule)))) {
+                continue;
+            }
+            data.push_back(rule);
         }
-        done();
-    });
+        rulesets[ruleset_id] = rfl::json::read<rfl::Generic>(rfl::json::write(data)).value();
+    };
+    append("_dynamic", *rules);
+    append("_session", m_session_rules[promise.extension_id()]);
+    rfl::Generic::Object result;
+    result["firstParty"] = !host.empty() && initiator_host
+        && registrable_domain(host) == registrable_domain(*initiator_host);
+    result["rulesets"] = rfl::Generic(std::move(rulesets));
+    promise.resolve(rfl::Generic(std::move(result)));
 }
 
 } // namespace WebExtensions

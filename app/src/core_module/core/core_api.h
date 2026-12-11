@@ -1026,6 +1026,9 @@ public:
         ExtensionStorageAreas::SetQuery query,
         Cb<ExtensionStorageAreas::MutationReply> cb
     );
+    void extension_storage_area_transform(
+        ExtensionStorageAreas::GetQuery query,
+        std::function<Error(std::optional<std::string>&)> transform, Cb<Error> cb);
     void extension_storage_areas_remove(
         ExtensionStorageAreas::RemoveQuery query,
         Cb<ExtensionStorageAreas::MutationReply> cb

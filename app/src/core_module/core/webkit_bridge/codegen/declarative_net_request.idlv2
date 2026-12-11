@@ -75,6 +75,9 @@ interface DeclarativeNetRequest {
     readonly property string SESSION_RULESET_ID;
     [Implementation=JavaScript("DeclarativeNetRequest.maxDynamicRules")]
     readonly property integer MAX_NUMBER_OF_DYNAMIC_RULES;
+    [Tags=Chrome]
+    [Implementation=JavaScript("DeclarativeNetRequest.maxUnsafeDynamicRules")]
+    readonly property integer MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES;
     [Implementation=JavaScript("DeclarativeNetRequest.maxSessionRules")]
     readonly property integer MAX_NUMBER_OF_SESSION_RULES;
     [Implementation=JavaScript("DeclarativeNetRequest.maxRegexRules")]
@@ -116,5 +119,5 @@ interface DeclarativeNetRequest {
     [Internal,Id="updateRules"]
     function Promise<void> updateRules(boolean session, DnrUpdateOptions options);
     [Internal,Id="rulesForMatch"]
-    function Promise<object> rulesForMatch();
+    function Promise<object> rulesForMatch(string url, string host, optional string initiatorHost);
 };

@@ -3564,6 +3564,28 @@ CoreApi::extension_storage_areas_set(
 }
 
 void
+CoreApi::extension_storage_area_transform(
+    ExtensionStorageAreas::GetQuery query,
+    std::function<Error(std::optional<std::string>&)> transform, Cb<Error> cb)
+{
+    dispatch(on_disk_thread(), [query=std::move(query), transform=std::move(transform),
+                                guard=shared_from_this(), this] {
+        RAISE_CHECK(query.key_values.size() == 1);
+        std::vector<ExtensionStorageAreas::KeyValue> values;
+        VERIFY(m_profiles_db->extension_storage_areas_get(query, &values));
+        std::optional<std::string> value = values.empty() ? std::nullopt : std::move(values.front().value);
+        VERIFY(transform(value));
+        RAISE_CHECK(value);
+        VERIFY(m_profiles_db->extension_storage_areas_set({
+            .extension_id = query.extension_id,
+            .storage_id = query.storage_id,
+            .key_values = {{.key = query.key_values.front().key, .value = std::move(value)}},
+        }, nullptr));
+        SUCCEED();
+    }).then_or_error(std::move(cb));
+}
+
+void
 CoreApi::extension_storage_areas_remove(
     ExtensionStorageAreas::RemoveQuery query,
     Cb<ExtensionStorageAreas::MutationReply> cb)
