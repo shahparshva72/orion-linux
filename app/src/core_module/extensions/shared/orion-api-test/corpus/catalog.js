@@ -16,7 +16,7 @@
 const STATIC_CATALOG = [
     {
         id: "builtin",
-        title: "Orion built-in suites (storage, runtime, i18n, alarms, notifications, action, side panel, errors)",
+        title: "Orion built-in suites (storage, runtime, i18n, alarms, notifications, action, side panel, declarativeNetRequest, errors)",
         group: "Built-in",
         type: "builtin",
         flavors: ["firefox", "chrome"],
@@ -31,6 +31,7 @@ const STATIC_CATALOG = [
             "tests/notifications.js",
             "tests/action.js",
             "tests/side_panel.js",
+            "tests/declarativeNetRequest.js",
             "tests/errors.js",
             "tests/proxy.js",
         ],

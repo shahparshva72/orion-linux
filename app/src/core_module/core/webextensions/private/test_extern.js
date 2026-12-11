@@ -196,7 +196,7 @@
             let args = [];
             let expected;
             for (const a of rest) {
-                if (a instanceof RegExp || typeof a === "string") expected = a;
+                if (expected === undefined && (a instanceof RegExp || typeof a === "string")) expected = a;
                 else if (Array.isArray(a)) args = a;
                 else if (a && typeof a === "object") self = a;
             }
@@ -460,7 +460,6 @@
         assertNoLastError: [],
         assertLastError: ["expected"],
         callbackPass: ["callback"],
-        callbackFail: ["expectedError", "callback"],
         listenOnce: ["event", "callback"],
         getConfig: ["callback"],
         testCallback: ["callback"],
@@ -473,4 +472,10 @@
             return test[name](...argumentNames.map((argument) => context.args[argument]));
         };
     }
+    implementations["Test.callbackFail"] = ({args: {expectedError, callback}, invokeNative: call}) => {
+        invokeNative = call;
+        return expectedError === undefined && typeof callback === "string"
+            ? test.callbackFail(callback)
+            : test.callbackFail(expectedError, callback);
+    };
 })();

@@ -18,6 +18,7 @@
     "tabs",
     "notifications",
     "sidePanel",
+    "declarativeNetRequest",
     "proxy"
   ]
 }

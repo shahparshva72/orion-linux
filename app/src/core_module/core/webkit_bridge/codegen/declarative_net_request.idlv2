@@ -1,0 +1,123 @@
+enum DnrActionType {
+    Block = "block";
+    Redirect = "redirect";
+    Allow = "allow";
+    AllowAllRequests = "allowAllRequests";
+    UpgradeScheme = "upgradeScheme";
+    ModifyHeaders = "modifyHeaders";
+};
+
+dictionary DnrAction {
+    DnrActionType type;
+    optional object redirect;
+    optional sequence<object> requestHeaders;
+    optional sequence<object> responseHeaders;
+};
+
+dictionary DnrHeaderCondition {
+    string header;
+    optional sequence<string> values;
+    optional sequence<string> excludedValues;
+};
+
+dictionary DnrCondition {
+    optional string urlFilter;
+    optional string regexFilter;
+    optional boolean isUrlFilterCaseSensitive;
+    optional string domainType;
+    optional sequence<string> domains;
+    optional sequence<string> excludedDomains;
+    optional sequence<string> requestDomains;
+    optional sequence<string> excludedRequestDomains;
+    optional sequence<string> initiatorDomains;
+    optional sequence<string> excludedInitiatorDomains;
+    optional sequence<string> topDomains;
+    optional sequence<string> excludedTopDomains;
+    optional sequence<string> resourceTypes;
+    optional sequence<string> excludedResourceTypes;
+    optional sequence<string> requestMethods;
+    optional sequence<string> excludedRequestMethods;
+    optional sequence<integer> tabIds;
+    optional sequence<integer> excludedTabIds;
+    optional sequence<DnrHeaderCondition> responseHeaders;
+    optional sequence<DnrHeaderCondition> excludedResponseHeaders;
+};
+
+dictionary DnrRule {
+    [Min=1,Max=2147483647] integer id;
+    [Min=1,Max=2147483647] optional integer priority;
+    DnrAction action;
+    DnrCondition condition;
+};
+
+dictionary DnrUpdateOptions {
+    optional sequence<DnrRule> addRules;
+    optional sequence<integer> removeRuleIds;
+};
+
+dictionary DnrRuleFilter {
+    optional sequence<integer> ruleIds;
+};
+
+callback DnrVoidCallback = void();
+callback DnrRulesCallback = void(sequence<DnrRule> rules);
+callback DnrMatchCallback = void(object result);
+
+[Tags=Chrome,Firefox,BackgroundScript,ExtensionPage]
+[Permissions=declarativeNetRequest]
+[Global="declarativeNetRequest"]
+interface DeclarativeNetRequest {
+    [Implementation=JavaScript("DeclarativeNetRequest.resourceTypes")]
+    readonly property object ResourceType;
+    [Implementation=JavaScript("DeclarativeNetRequest.dynamicRulesetId")]
+    readonly property string DYNAMIC_RULESET_ID;
+    [Implementation=JavaScript("DeclarativeNetRequest.sessionRulesetId")]
+    readonly property string SESSION_RULESET_ID;
+    [Implementation=JavaScript("DeclarativeNetRequest.maxDynamicRules")]
+    readonly property integer MAX_NUMBER_OF_DYNAMIC_RULES;
+    [Tags=Chrome]
+    [Implementation=JavaScript("DeclarativeNetRequest.maxUnsafeDynamicRules")]
+    readonly property integer MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES;
+    [Implementation=JavaScript("DeclarativeNetRequest.maxSessionRules")]
+    readonly property integer MAX_NUMBER_OF_SESSION_RULES;
+    [Implementation=JavaScript("DeclarativeNetRequest.maxRegexRules")]
+    readonly property integer MAX_NUMBER_OF_REGEX_RULES;
+
+    function Promise<sequence<DnrRule>> getDynamicRules(
+        [Undefined=Missing] optional DnrRuleFilter filter);
+    [Tags=Chrome]
+    function void getDynamicRules(
+        [Undefined=Missing] optional DnrRuleFilter filter, DnrRulesCallback callback);
+    function Promise<sequence<DnrRule>> getSessionRules(
+        [Undefined=Missing] optional DnrRuleFilter filter);
+    [Tags=Chrome]
+    function void getSessionRules(
+        [Undefined=Missing] optional DnrRuleFilter filter, DnrRulesCallback callback);
+
+    [Implementation=JavaScript("DeclarativeNetRequest.updateDynamicRules")]
+    function Promise<void> updateDynamicRules(DnrUpdateOptions options);
+    [Tags=Chrome]
+    [Implementation=JavaScript("DeclarativeNetRequest.updateDynamicRules")]
+    function void updateDynamicRules(DnrUpdateOptions options, DnrVoidCallback callback);
+    [Implementation=JavaScript("DeclarativeNetRequest.updateSessionRules")]
+    function Promise<void> updateSessionRules(DnrUpdateOptions options);
+    [Tags=Chrome]
+    [Implementation=JavaScript("DeclarativeNetRequest.updateSessionRules")]
+    function void updateSessionRules(DnrUpdateOptions options, DnrVoidCallback callback);
+
+    [Tags=Firefox]
+    [Implementation=JavaScript("DeclarativeNetRequest.testMatchOutcome")]
+    function Promise<object> testMatchOutcome(object request,
+        [Undefined=Missing] optional object options);
+    [Tags=Chrome]
+    [Implementation=JavaScript("DeclarativeNetRequest.testMatchOutcome")]
+    function Promise<object> testMatchOutcome(object request);
+    [Tags=Chrome]
+    [Implementation=JavaScript("DeclarativeNetRequest.testMatchOutcome")]
+    function void testMatchOutcome(object request, DnrMatchCallback callback);
+
+    [Internal,Id="updateRules"]
+    function Promise<void> updateRules(boolean session, DnrUpdateOptions options);
+    [Internal,Id="rulesForMatch"]
+    function Promise<object> rulesForMatch(string url, string host, optional string initiatorHost);
+};

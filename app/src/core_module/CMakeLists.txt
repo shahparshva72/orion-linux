@@ -30,6 +30,22 @@ include(cmake/PackageWebExtensions.cmake)
 include(cmake/sqlite.cmake)
 include(cmake/go.cmake)
 
+find_package(re2 CONFIG REQUIRED)
+if(WIN32)
+    find_path(LIBPSL_INCLUDE_DIR NAMES libpsl.h REQUIRED)
+    find_library(LIBPSL_LIBRARY NAMES psl libpsl REQUIRED)
+else()
+    find_package(PkgConfig REQUIRED)
+    if(VCPKG_TARGET_TRIPLET)
+        set(_orion_pkg_config_args "${PKG_CONFIG_ARGN}")
+        list(APPEND PKG_CONFIG_ARGN --static)
+    endif()
+    pkg_check_modules(LIBPSL REQUIRED IMPORTED_TARGET libpsl)
+    if(VCPKG_TARGET_TRIPLET)
+        set(PKG_CONFIG_ARGN "${_orion_pkg_config_args}")
+    endif()
+endif()
+
 set(WEBEXTENSIONS_OUTPUT_DIR "${CMAKE_BINARY_DIR}")
 
 orion_package_webextensions(
@@ -155,6 +171,7 @@ add_interface_v2(
     core/webkit_bridge/codegen/permissions.idlv2
     core/webkit_bridge/codegen/proxy.idlv2
     core/webkit_bridge/codegen/extension.idlv2
+    core/webkit_bridge/codegen/declarative_net_request.idlv2
     core/webkit_bridge/codegen/webrequest.idlv2
     core/webkit_bridge/codegen/tabs.idlv2
     core/webkit_bridge/codegen/windows.idlv2
@@ -219,6 +236,7 @@ add_library(orion_core ${_orion_core_lib_type}
     core/webextensions/private/action_v2.cpp
     core/webextensions/private/side_panel.cpp
     core/webextensions/private/extension_api.cpp
+    core/webextensions/private/declarative_net_request.cpp
     core/webextensions/private/permissions.cpp
     core/webextensions/private/proxy.cpp
     core/webextensions/private/runtime.cpp
@@ -384,7 +402,14 @@ target_link_libraries(orion_core_interface
 
 target_link_libraries(orion_core
     PUBLIC orion_core_interface
+    PRIVATE re2::re2
 )
+if(WIN32)
+    target_include_directories(orion_core PRIVATE ${LIBPSL_INCLUDE_DIR})
+    target_link_libraries(orion_core PRIVATE ${LIBPSL_LIBRARY})
+else()
+    target_link_libraries(orion_core PRIVATE PkgConfig::LIBPSL)
+endif()
 
 if(DEVELOPER_ID)
     list(APPEND MANIFEST_COMPILE_DEFINITIONS DEVELOPER_ID="${DEVELOPER_ID}")

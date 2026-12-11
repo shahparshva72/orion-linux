@@ -20,7 +20,10 @@
     "alarms",
     "tabs",
     "notifications",
-    "proxy"
+    "proxy",
+    "declarativeNetRequest",
+    "https://example.com/*",
+    "http://example.com/*"
   ],
   "browser_specific_settings": {
     "gecko": {
