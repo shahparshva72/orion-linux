@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <string>
 
 #include <common/src/log.h>
@@ -30,6 +31,7 @@
 struct ExtensionButton {
     std::weak_ptr<WebExtension> extension;
     orion::gtk::GObjectPtr widget;
+    std::shared_ptr<MulticastDelegate<>::Func> action_update;
 };
 
 namespace {
@@ -1053,12 +1055,25 @@ on_extension_button_clicked(GtkButton* button, ExtensionButton* extension_button
     
     if(self->extension_popover) {
         gtk_widget_unparent(GTK_WIDGET(self->extension_popover));
+        self->extension_popover = nullptr;
     }
     std::shared_ptr<WebExtension> extension = extension_button->extension.lock();
     if(!extension) {
         return;
     }
-    self->extension_popover = extension_popover_new(extension->extension_id());
+    auto* window = MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(self)));
+    const auto tab_id = main_window_get_current_tab_id(window);
+    if(!extension->action_state(tab_id.value).enabled.value_or(true)) return;
+    auto& runtime = main_window_get_current_extensions_runtime(window);
+    if(runtime.open_side_panel_on_action_click(extension->extension_id(),
+        main_window_get_window_id(window), tab_id)) return;
+
+    const auto popup = extension->action_popup_uri(tab_id.value);
+    if(!popup) {
+        if(tab_id.value) runtime.click_action(extension->extension_id(), tab_id);
+        return;
+    }
+    self->extension_popover = extension_popover_new(popup->c_str());
     gtk_widget_set_parent(GTK_WIDGET(self->extension_popover), GTK_WIDGET(self));
 
     graphene_point_t zero{};
@@ -1079,19 +1094,68 @@ on_extension_button_clicked(GtkButton* button, ExtensionButton* extension_button
 	gtk_popover_popup(self->extension_popover);
 }
 
-static bool
-set_button_image(GtkButton* button, const guint8* data, gsize size)
+static void
+update_extension_button(GtkButton* button, const WebExtension& extension)
 {
-    UNIQUE_PTR(GBytes, g_bytes_unref) bytes(g_bytes_new(data, size));
-    UNIQUE_PTR(GdkTexture, g_object_unref) texture(gdk_texture_new_from_bytes(bytes.get(), nullptr));
-    if (!texture) {
-        return false;
+    auto* root = gtk_widget_get_root(GTK_WIDGET(button));
+    const auto tab_id = root && MAIN_IS_WINDOW(root) && main_window_get_webview_tab_view(MAIN_WINDOW(root))
+        ? std::optional<int64_t>(main_window_get_current_tab_id(MAIN_WINDOW(root)).value)
+        : std::nullopt;
+    const auto action = extension.action_state(tab_id);
+    gtk_widget_set_tooltip_text(GTK_WIDGET(button), action.title.value_or("").c_str());
+    gtk_widget_set_sensitive(GTK_WIDGET(button), action.enabled.value_or(true));
+
+    GtkWidget* icon = nullptr;
+    if(auto data = extension.action_icon_data(tab_id)) {
+        UNIQUE_PTR(GBytes, g_bytes_unref) bytes(g_bytes_new(data->data, data->datalen));
+        UNIQUE_PTR(GdkTexture, g_object_unref) texture(gdk_texture_new_from_bytes(bytes.get(), nullptr));
+        if(texture) {
+            icon = gtk_image_new_from_paintable(GDK_PAINTABLE(texture.get()));
+            gtk_image_set_pixel_size(GTK_IMAGE(icon), 24);
+            gtk_button_set_has_frame(button, false);
+        }
     }
-    UNIQUE_PTR(GtkWidget, g_object_unref) image(gtk_image_new_from_paintable(GDK_PAINTABLE(texture.get())));
-    gtk_image_set_pixel_size(GTK_IMAGE(image.get()), 24);
-    gtk_button_set_child(button, image.release());
-    gtk_button_set_has_frame(button, false);
-    return true;
+    if(!icon) icon = gtk_label_new("?");
+    auto* overlay = GTK_OVERLAY(gtk_overlay_new());
+    gtk_overlay_set_child(overlay, icon);
+    if(action.badge_text && !action.badge_text->empty()) {
+        auto* badge = GTK_LABEL(gtk_label_new(nullptr));
+        GdkRGBA rgba{0.2f, 0.2f, 0.2f, 1.0f};
+        if(action.badge_color) {
+            const auto& color = action.badge_color->variant();
+            if(auto* css = std::get_if<std::string>(&color)) {
+                gdk_rgba_parse(&rgba, css->c_str());
+            } else if(auto* values = std::get_if<std::vector<rfl::Generic>>(&color); values && values->size() == 4) {
+                auto component = [values](size_t i) {
+                    const auto& value = (*values)[i].variant();
+                    const auto* integer = std::get_if<int64_t>(&value);
+                    return integer ? static_cast<float>(std::clamp<int64_t>(*integer, 0, 255)) / 255 : 0.0f;
+                };
+                rgba = {component(0), component(1), component(2), component(3)};
+            }
+        }
+        auto* text = g_markup_escape_text(action.badge_text->c_str(), -1);
+        auto* color = g_strdup_printf("#%02x%02x%02x%02x", unsigned(rgba.red * 255),
+            unsigned(rgba.green * 255), unsigned(rgba.blue * 255), unsigned(rgba.alpha * 255));
+        auto* markup = g_strdup_printf("<span size='x-small' foreground='white' background='%s'>%s</span>", color, text);
+        gtk_label_set_markup(badge, markup);
+        g_free(markup);
+        g_free(color);
+        g_free(text);
+        gtk_widget_set_halign(GTK_WIDGET(badge), GTK_ALIGN_END);
+        gtk_widget_set_valign(GTK_WIDGET(badge), GTK_ALIGN_END);
+        gtk_widget_set_can_target(GTK_WIDGET(badge), false);
+        gtk_overlay_add_overlay(overlay, GTK_WIDGET(badge));
+    }
+    gtk_button_set_child(button, GTK_WIDGET(overlay));
+}
+
+void
+header_bar_sync_extension_actions(HeaderBar* self)
+{
+    for(const auto& button : self->cpp_wrapper.extension_buttons) {
+        if(button.action_update) (*button.action_update)();
+    }
 }
 
 static orion::gtk::GObjectPtr
@@ -1099,12 +1163,7 @@ extension_button_new(const WebExtension& extension)
 {
     GtkBox* box = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
     gtk_widget_set_valign(GTK_WIDGET(box), GTK_ALIGN_CENTER);
-    GtkButton* extension_button = GTK_BUTTON(gtk_button_new_with_label("?"));
-    gtk_widget_set_tooltip_text(GTK_WIDGET(extension_button), extension.default_title().value_or("<null>").c_str());
-    std::optional<WebExtensionResourceData> icon_data = extension.default_icon_data();
-    if(!icon_data || !set_button_image(GTK_BUTTON(extension_button), icon_data->data, icon_data->datalen)) {
-        // TODO: set error image
-    }
+    GtkButton* extension_button = GTK_BUTTON(gtk_button_new());
     gtk_widget_add_css_class(GTK_WIDGET(extension_button), "toolbar-button");
     gtk_widget_add_css_class(GTK_WIDGET(extension_button), "extension-button");
     gtk_box_append(box, GTK_WIDGET(extension_button));
@@ -1131,7 +1190,8 @@ on_extensions_change(HeaderBar* self, WebExtensionList extension_list)
         ExtensionButton& extension_button = self->cpp_wrapper.extension_buttons.emplace_back(
             ExtensionButton {
                 .extension = extension,
-                .widget = extension_button_new(*ref.get())
+                .widget = extension_button_new(*ref.get()),
+                .action_update = {},
             }
         );
         GtkWidget* button_widget = gtk_widget_get_first_child(GTK_WIDGET(extension_button.widget.get()));
@@ -1139,6 +1199,14 @@ on_extensions_change(HeaderBar* self, WebExtensionList extension_list)
             orion::log_warning("on_extensions_change: extension button widget is not a button");
         } else {
             g_signal_connect(button_widget, "clicked", G_CALLBACK(on_extension_button_clicked), &extension_button);
+            auto update = [weak = extension, widget = orion::gtk::WeakRefWrapper(button_widget)] {
+                auto extension_ref = weak.lock();
+                auto button_ref = widget.lock();
+                if(!extension_ref || !button_ref) return;
+                update_extension_button(GTK_BUTTON(button_ref.get()), *extension_ref);
+            };
+            extension_button.action_update = std::make_shared<MulticastDelegate<>::Func>(std::move(update));
+            ref->on_action_update += extension_button.action_update;
         }
     }
 
@@ -1147,6 +1215,7 @@ on_extensions_change(HeaderBar* self, WebExtensionList extension_list)
         gtk_box_append(self->extension_box, GTK_WIDGET(extension_button.widget.get()));
     }
 
+    header_bar_sync_extension_actions(self);
     update_toolbar_item_label_visibility(self);
 }
 

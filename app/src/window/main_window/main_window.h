@@ -96,6 +96,7 @@ void main_window_toggle_show_sidebar_setting(MainWindow* self);
 void main_window_close_all_windows(MainWindow* self);
 void on_new_tab_button_clicked(MainWindow* win);
 orion::TabId main_window_get_current_tab_id(MainWindow* win);
+void main_window_sync_extension_side_panel(MainWindow* win);
 void main_window_switch_to_window_id_in_place(MainWindow* win, orion::WindowId window_id);
 void main_window_close(MainWindow* win);
 void main_window_switch_to_tab(MainWindow* win, orion::TabDto tab);

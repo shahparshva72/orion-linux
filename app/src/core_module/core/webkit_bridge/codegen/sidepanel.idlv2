@@ -1,0 +1,40 @@
+[AdditionalProperties=false]
+dictionary SidePanelOptions {
+    optional integer tabId;
+    optional string path;
+    optional boolean enabled;
+};
+
+[AdditionalProperties=false]
+dictionary SidePanelGetOptions {
+    optional integer tabId;
+};
+
+[AdditionalProperties=false]
+dictionary SidePanelBehavior {
+    optional boolean openPanelOnActionClick;
+};
+
+[AdditionalProperties=false]
+dictionary SidePanelTarget {
+    optional integer tabId;
+    optional integer windowId;
+};
+
+[Tags=Chrome,BackgroundScript,ExtensionPage]
+[Global="sidePanel"]
+[Permissions="sidePanel"]
+interface SidePanel {
+    function Promise<void> setOptions(SidePanelOptions options);
+    function Promise<SidePanelOptions> getOptions(SidePanelGetOptions options);
+    function Promise<void> setPanelBehavior(SidePanelBehavior behavior);
+    function Promise<SidePanelBehavior> getPanelBehavior();
+
+    [Implementation=JavaScript("SidePanel.open")]
+    function Promise<void> open(SidePanelTarget options);
+
+    [Internal]
+    function Promise<void> __open(SidePanelTarget options);
+
+    function Promise<void> close(SidePanelTarget options);
+};

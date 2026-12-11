@@ -28,32 +28,144 @@ dictionary ActionSetIconDetails {
 
 callback ActionVoidCallback = void();
 
+[AdditionalProperties=false]
+dictionary ActionTitleDetails {
+    string title;
+    optional integer tabId;
+};
+
+[AdditionalProperties=false]
+dictionary ActionPopupDetails {
+    string popup;
+    optional integer tabId;
+};
+
+[AdditionalProperties=false]
+dictionary ActionTabDetails {
+    optional integer tabId;
+};
+
+callback ActionStringCallback = void(string value);
+callback ActionBooleanCallback = void(boolean enabled);
+
 [Tags=Chrome,Firefox,BackgroundScript,ExtensionPage]
 [Global="action"]
 interface Action {
-    function Promise<void> setBadgeBackgroundColor(
-        ActionBadgeBackgroundColorDetails details
-    );
+    event onClicked(tabs.Tab tab);
+
+    function Promise<void> setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details);
 
     [Tags=Chrome]
-    function void setBadgeBackgroundColor(
-        ActionBadgeBackgroundColorDetails details,
-        ActionVoidCallback callback
-    );
+    function void setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details, ActionVoidCallback callback);
 
     function Promise<void> setBadgeText(ActionBadgeTextDetails details);
 
     [Tags=Chrome]
-    function void setBadgeText(
-        ActionBadgeTextDetails details,
-        ActionVoidCallback callback
-    );
+    function void setBadgeText(ActionBadgeTextDetails details, ActionVoidCallback callback);
 
     function Promise<void> setIcon(ActionSetIconDetails details);
 
     [Tags=Chrome]
-    function void setIcon(
-        ActionSetIconDetails details,
-        ActionVoidCallback callback
-    );
+    function void setIcon(ActionSetIconDetails details, ActionVoidCallback callback);
+
+    function Promise<void> setTitle(ActionTitleDetails details);
+
+    [Tags=Chrome]
+    function void setTitle(ActionTitleDetails details, ActionVoidCallback callback);
+
+    function Promise<void> setPopup(ActionPopupDetails details);
+
+    [Tags=Chrome]
+    function void setPopup(ActionPopupDetails details, ActionVoidCallback callback);
+
+    function Promise<string> getTitle(ActionTabDetails details);
+
+    [Tags=Chrome]
+    function void getTitle(ActionTabDetails details, ActionStringCallback callback);
+
+    function Promise<string> getPopup(ActionTabDetails details);
+
+    [Tags=Chrome]
+    function void getPopup(ActionTabDetails details, ActionStringCallback callback);
+
+    function Promise<string> getBadgeText(ActionTabDetails details);
+
+    [Tags=Chrome]
+    function void getBadgeText(ActionTabDetails details, ActionStringCallback callback);
+
+    function Promise<void> enable(optional integer tabId);
+
+    [Tags=Chrome]
+    function void enable(optional integer tabId, ActionVoidCallback callback);
+
+    function Promise<void> disable(optional integer tabId);
+
+    [Tags=Chrome]
+    function void disable(optional integer tabId, ActionVoidCallback callback);
+
+    function Promise<boolean> isEnabled(optional integer tabId);
+
+    [Tags=Chrome]
+    function void isEnabled(optional integer tabId, ActionBooleanCallback callback);
+};
+
+[Tags=Chrome,Firefox,BackgroundScript,ExtensionPage]
+[Global="browserAction"]
+interface BrowserAction {
+    event onClicked(tabs.Tab tab);
+
+    function Promise<void> setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details);
+
+    [Tags=Chrome]
+    function void setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details, ActionVoidCallback callback);
+
+    function Promise<void> setBadgeText(ActionBadgeTextDetails details);
+
+    [Tags=Chrome]
+    function void setBadgeText(ActionBadgeTextDetails details, ActionVoidCallback callback);
+
+    function Promise<void> setIcon(ActionSetIconDetails details);
+
+    [Tags=Chrome]
+    function void setIcon(ActionSetIconDetails details, ActionVoidCallback callback);
+
+    function Promise<void> setTitle(ActionTitleDetails details);
+
+    [Tags=Chrome]
+    function void setTitle(ActionTitleDetails details, ActionVoidCallback callback);
+
+    function Promise<void> setPopup(ActionPopupDetails details);
+
+    [Tags=Chrome]
+    function void setPopup(ActionPopupDetails details, ActionVoidCallback callback);
+
+    function Promise<string> getTitle(ActionTabDetails details);
+
+    [Tags=Chrome]
+    function void getTitle(ActionTabDetails details, ActionStringCallback callback);
+
+    function Promise<string> getPopup(ActionTabDetails details);
+
+    [Tags=Chrome]
+    function void getPopup(ActionTabDetails details, ActionStringCallback callback);
+
+    function Promise<string> getBadgeText(ActionTabDetails details);
+
+    [Tags=Chrome]
+    function void getBadgeText(ActionTabDetails details, ActionStringCallback callback);
+
+    function Promise<void> enable(optional integer tabId);
+
+    [Tags=Chrome]
+    function void enable(optional integer tabId, ActionVoidCallback callback);
+
+    function Promise<void> disable(optional integer tabId);
+
+    [Tags=Chrome]
+    function void disable(optional integer tabId, ActionVoidCallback callback);
+
+    function Promise<boolean> isEnabled(optional integer tabId);
+
+    [Tags=Chrome]
+    function void isEnabled(optional integer tabId, ActionBooleanCallback callback);
 };

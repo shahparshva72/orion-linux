@@ -699,6 +699,26 @@ WebExtensionsRuntimeImpl::script_source_for_extension(
 }
 
 void
+WebExtensionsRuntimeImpl::click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id)
+{
+    ActionV2Impl::click_action(extension_id, tab_id);
+}
+
+bool
+WebExtensionsRuntimeImpl::open_side_panel_on_action_click(
+    const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id)
+{
+    auto extension = extension_for_id(extension_id);
+    if(!extension || !extension->open_side_panel_on_action_click) return false;
+    const auto uri = extension->side_panel_uri(tab_id.value);
+    if(!uri) return false;
+    const auto tab = extension->has_side_panel_override(tab_id.value)
+        ? std::optional{tab_id} : std::nullopt;
+    on_side_panel_update(window_id, extension_id, tab, uri);
+    return true;
+}
+
+void
 WebExtensionsRuntimeImpl::configure_web_view(
     orion::bridge::WebViewBridge& web_view_bridge)
 {

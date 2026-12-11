@@ -35,10 +35,10 @@ interface Test {
     function any assertNe(any expected, any actual, optional any message);
 
     [Implementation=JavaScript("Test.assertTrue")]
-    function any assertTrue(optional any condition, optional any message);
+    function any assertTrue(any condition, optional any message);
 
     [Implementation=JavaScript("Test.assertFalse")]
-    function any assertFalse(optional any condition, optional any message);
+    function any assertFalse(any condition, optional any message);
 
     [Implementation=JavaScript("Test.assertDeepEq")]
     function any assertDeepEq(any expected, any actual, optional any message);
@@ -60,6 +60,14 @@ interface Test {
 
     [Implementation=JavaScript("Test.assertResolves")]
     function Promise<void> assertResolves(any promise, optional any message);
+
+    [Tags=Chrome]
+    [Implementation=JavaScript("Test.assertPromiseRejects")]
+    function Promise<void> assertPromiseRejects(any promise, any expected);
+
+    [Tags=Chrome]
+    [Implementation=JavaScript("Test.runWithUserGesture")]
+    function any runWithUserGesture(any callback);
 
     [Implementation=JavaScript("Test.assertSafe")]
     function any assertSafe(any test, optional any message);

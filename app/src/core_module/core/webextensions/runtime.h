@@ -6,6 +6,7 @@
 
 #include <core/dto/profile_dto.h>
 #include <core/dto/extension_dto.h>
+#include <core/dto/window_dto.h>
 #include <core/webextensions/extension.h>
 #include <core/webextensions/multicast_delegate.h>
 #include <core/private_mode.h>
@@ -31,6 +32,8 @@ public:
     typedef GetExtensionsCompletionHandler OnExtensionsUpdateDelegate;
 
     MulticastDelegate<WebExtensionList> on_extensions_update;
+    MulticastDelegate<orion::WindowId, orion::ExtensionId, std::optional<orion::TabId>,
+                      std::optional<std::string>> on_side_panel_update;
     virtual std::optional<WebExtensionList> get_extensions() = 0;
     virtual bool is_ready() const = 0;
     virtual void when_ready(std::function<void()> reply) = 0;
@@ -41,6 +44,9 @@ public:
         WebExtensionDocumentKind kind) const = 0;
 
     virtual void configure_web_view(orion::bridge::WebViewBridge& web_view) = 0;
+    virtual void click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id) = 0;
+    virtual bool open_side_panel_on_action_click(
+        const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id) = 0;
 
 protected:
     static std::shared_ptr<WebExtension> make_extension(

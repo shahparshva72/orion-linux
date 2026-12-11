@@ -5,6 +5,7 @@
 #include <core/webextensions/runtime.h>
 #include <core/webextensions/extension.h>
 #include <core/webextensions/private/action_v2.h>
+#include <core/webextensions/private/side_panel.h>
 #include <core/webextensions/private/notifications.h>
 #include <core/webextensions/private/context_menus_v2.h>
 #include <core/webextensions/private/alarms.h>
@@ -92,7 +93,7 @@ private:
 class WebExtensionsRuntimeImpl :
     public WebExtensionsRuntime,
     public Implements<
-        AlarmsImpl, ActionV2Impl, NotificationsImpl, ContextMenusV2Impl, RuntimeImpl, PermissionsImpl, ExtensionImpl,
+        AlarmsImpl, ActionV2Impl, SidePanelImpl, NotificationsImpl, ContextMenusV2Impl, RuntimeImpl, PermissionsImpl, ExtensionImpl,
         WebRequestV2Impl, WebNavigationV2Impl, TabsV2Impl,
         StorageV2Impl, StorageAreaLocalV2Impl, StorageAreaSyncV2Impl,
         StorageAreaManagedV2Impl, StorageAreaSessionV2Impl,
@@ -121,6 +122,9 @@ public:
         orion::ExtensionId extension_id,
         WebExtensionDocumentKind kind) const override;
     void configure_web_view(orion::bridge::WebViewBridge& web_view) override;
+    void click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id) override;
+    bool open_side_panel_on_action_click(
+        const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id) override;
 protected:
     async_task<void> on_extensions_change(orion::ExtensionsChange extension_change);
     async_task<std::shared_ptr<WebExtension>> add_extension(const orion::ExtensionDto& extension);

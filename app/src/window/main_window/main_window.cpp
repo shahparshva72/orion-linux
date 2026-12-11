@@ -146,6 +146,10 @@ namespace //force internal linkage to avoid potential ODR violations
         ContextMenuData context_menu_data;
         
         std::shared_ptr<orion::bridge::ProfileWorld> profile_world;
+        std::shared_ptr<decltype(WebExtensionsRuntime::on_side_panel_update)::Func> side_panel_update;
+        orion::ExtensionId side_panel_extension;
+        std::optional<orion::TabId> side_panel_tab;
+        unsigned side_panel_generation = 0;
         std::shared_ptr<orion::KagiService> kagi_service;
 
         // We cannot embed std::map directly (or indirectly using this wrapper struct) into MainWindow
@@ -173,6 +177,7 @@ struct _MainWindow
     AdwOverlaySplitView* overlay_split_view;
     Sidebar* sidebar;
     AdwOverlaySplitView* js_sidebar_split_view;
+    AdwBin* extension_side_panel;
 
     GtkPopover* test_popover;
 
@@ -2698,6 +2703,55 @@ main_window_get_current_extensions_runtime(MainWindow* win)
     return *win->wrapper.profile_world->runtime();
 }
 
+void
+main_window_sync_extension_side_panel(MainWindow* win)
+{
+    const auto& tab = win->wrapper.side_panel_tab;
+    gtk_widget_set_visible(GTK_WIDGET(win->extension_side_panel),
+        adw_bin_get_child(win->extension_side_panel) &&
+        (!tab || (main_window_get_webview_tab_view(win) && *tab == main_window_get_current_tab_id(win))));
+}
+
+static void
+main_window_setup_extension_side_panel(MainWindow* win)
+{
+    auto& runtime = main_window_get_current_extensions_runtime(win);
+    auto update = [weak = orion::gtk::WeakRefWrapper(win)](
+        orion::WindowId window_id, orion::ExtensionId extension_id,
+        std::optional<orion::TabId> tab_id, std::optional<std::string> uri) {
+        auto ref = weak.lock();
+        if(!ref) return;
+        auto* win = MAIN_WINDOW(ref.get());
+        auto& state = win->wrapper;
+        if(state.window_id != window_id) return;
+        if(!uri && (state.side_panel_extension != extension_id || state.side_panel_tab != tab_id)) return;
+
+        state.side_panel_extension = extension_id;
+        state.side_panel_tab = tab_id;
+        const auto generation = ++state.side_panel_generation;
+        adw_bin_set_child(win->extension_side_panel, nullptr);
+        main_window_sync_extension_side_panel(win);
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+        if(uri) {
+            main_window_get_current_webview_factory(win).web_view_for_content(
+                [weak, uri = std::move(*uri), generation](WebViewRef web_view) {
+                    auto ref = weak.lock();
+                    if(!ref || !web_view) return;
+                    auto* win = MAIN_WINDOW(ref.get());
+                    if(win->wrapper.side_panel_generation != generation) return;
+                    auto* view = WEBKIT_WEB_VIEW(web_view.get());
+                    adw_bin_set_child(win->extension_side_panel, GTK_WIDGET(view));
+                    webkit_web_view_load_uri(view, uri.c_str());
+                    main_window_sync_extension_side_panel(win);
+                });
+        }
+#endif
+    };
+    win->wrapper.side_panel_update =
+        std::make_shared<decltype(runtime.on_side_panel_update)::Func>(std::move(update));
+    runtime.on_side_panel_update += win->wrapper.side_panel_update;
+}
+
 WebExtensionWebViewFactory&
 main_window_get_current_webview_factory(MainWindow* win)
 {
@@ -3815,6 +3869,8 @@ main_window_set_actual_tab_view(MainWindow* self, OrionWebviewTabView* tab_view)
     notify_tls_status(self);
     notify_back_list(self);
     notify_forward_list(self);
+    main_window_sync_extension_side_panel(self);
+    header_bar_sync_extension_actions(self->header_bar);
 }
 
 void
@@ -4347,6 +4403,7 @@ main_window_constructed(GObject* object)
 	g_signal_connect(self, "notify::profile-id", G_CALLBACK(on_profile_id_notify), NULL);
 
 	gtk_widget_init_template(GTK_WIDGET(self));
+    main_window_setup_extension_side_panel(self);
 
     GType types[1] = {ADW_TYPE_TAB_PAGE};
     gtk_drop_target_set_gtypes(self->drop_target, types, 1);
@@ -4733,6 +4790,7 @@ main_window_class_init(MainWindowClass* klass)
     gtk_widget_class_bind_template_child(widget_class, MainWindow, erase_elements_bar);
     gtk_widget_class_bind_template_child(widget_class, MainWindow, main_toolbar_view);
     gtk_widget_class_bind_template_child(widget_class, MainWindow, js_sidebar_split_view);
+    gtk_widget_class_bind_template_child(widget_class, MainWindow, extension_side_panel);
 
     gtk_widget_class_bind_template_callback(widget_class, on_create_tab);
     gtk_widget_class_bind_template_callback(widget_class, main_window_realize);
