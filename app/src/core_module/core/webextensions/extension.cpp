@@ -54,48 +54,53 @@ make_uri(const WebExtension& extension, const std::optional<std::string>& path)
     if(!path || path->empty()) {
         return std::nullopt;
     }
-    std::string prefix = extension.resources().scheme() + "://" + extension.extension_id().value;
-    if(path.value()[0] != '/') {
-        prefix += "/";
-    }
-    return prefix + path.value();
+    const auto origin = extension.resources().scheme() + "://" + extension.extension_id().value;
+    if(path->starts_with(origin + "/")) return path;
+    return origin + (path->front() == '/' ? "" : "/") + *path;
 }
 
 ExtensionActionState&
-WebExtension::action_override(std::optional<int64_t> tab_id)
+WebExtension::action_override(std::optional<int64_t> tab_id, std::optional<int64_t> window_id)
 {
-    return tab_id ? m_tab_action_overrides[*tab_id] : m_action_override;
+    if(tab_id) return m_tab_action_overrides[*tab_id];
+    if(window_id) return m_window_action_overrides[*window_id];
+    return m_action_override;
 }
 
 ExtensionActionState
-WebExtension::action_state(std::optional<int64_t> tab_id) const
+WebExtension::action_state(std::optional<int64_t> tab_id, std::optional<int64_t> window_id) const
 {
-    auto tab = tab_id ? m_tab_action_overrides.find(*tab_id) : m_tab_action_overrides.end();
-    const auto& local = tab == m_tab_action_overrides.end() ? m_action_override : tab->second;
+    const auto tab = tab_id ? m_tab_action_overrides.find(*tab_id) : m_tab_action_overrides.end();
+    const auto window = window_id ? m_window_action_overrides.find(*window_id) : m_window_action_overrides.end();
+    const ExtensionActionState empty;
+    const auto& local = tab == m_tab_action_overrides.end() ? empty : tab->second;
+    const auto& group = window == m_window_action_overrides.end() ? empty : window->second;
+    const auto& icon = (local.icon_data || local.icon_path) ? local
+        : (group.icon_data || group.icon_path) ? group : m_action_override;
     const auto& manifest = resources().manifest();
     const auto action = (manifest.manifest_version.value_or(2) == 3
         ? manifest.action : manifest.browser_action).value_or(ManifestBrowserAction());
     return {
-        .title = coalesce(local.title, m_action_override.title, action.default_title, manifest.name),
-        .popup = coalesce(local.popup, m_action_override.popup, action.default_popup),
-        .badge_text = coalesce(local.badge_text, m_action_override.badge_text),
-        .badge_color = coalesce(local.badge_color, m_action_override.badge_color),
-        .icon_path = local.icon_data ? std::nullopt : coalesce(local.icon_path, m_action_override.icon_path),
-        .icon_data = local.icon_path ? std::nullopt : coalesce(local.icon_data, m_action_override.icon_data),
-        .enabled = coalesce(local.enabled, m_action_override.enabled),
+        .title = coalesce(local.title, group.title, m_action_override.title, action.default_title, manifest.name),
+        .popup = coalesce(local.popup, group.popup, m_action_override.popup, action.default_popup),
+        .badge_text = coalesce(local.badge_text, group.badge_text, m_action_override.badge_text),
+        .badge_color = coalesce(local.badge_color, group.badge_color, m_action_override.badge_color),
+        .icon_path = icon.icon_path,
+        .icon_data = icon.icon_data,
+        .enabled = coalesce(local.enabled, group.enabled, m_action_override.enabled),
     };
 }
 
 std::optional<std::string>
-WebExtension::action_popup_uri(std::optional<int64_t> tab_id) const
+WebExtension::action_popup_uri(std::optional<int64_t> tab_id, std::optional<int64_t> window_id) const
 {
-    return make_uri(*this, action_state(tab_id).popup);
+    return make_uri(*this, action_state(tab_id, window_id).popup);
 }
 
 std::optional<WebExtensionResourceData>
-WebExtension::action_icon_data(std::optional<int64_t> tab_id) const
+WebExtension::action_icon_data(const ExtensionActionState& state) const
 {
-    const auto path = action_state(tab_id).icon_path;
+    const auto& path = state.icon_path;
     if(path) {
         if(auto* value = std::get_if<std::string>(&path->variant())) {
             return resources().data_for_path(*value);

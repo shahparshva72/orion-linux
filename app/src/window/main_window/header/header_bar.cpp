@@ -1063,12 +1063,13 @@ on_extension_button_clicked(GtkButton* button, ExtensionButton* extension_button
     }
     auto* window = MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(self)));
     const auto tab_id = main_window_get_current_tab_id(window);
-    if(!extension->action_state(tab_id.value).enabled.value_or(true)) return;
+    const auto window_id = main_window_get_window_id(window);
+    if(!extension->action_state(tab_id.value, window_id.value).enabled.value_or(true)) return;
     auto& runtime = main_window_get_current_extensions_runtime(window);
     if(runtime.open_side_panel_on_action_click(extension->extension_id(),
-        main_window_get_window_id(window), tab_id)) return;
+        window_id, tab_id)) return;
 
-    const auto popup = extension->action_popup_uri(tab_id.value);
+    const auto popup = extension->action_popup_uri(tab_id.value, window_id.value);
     if(!popup) {
         if(tab_id.value) runtime.click_action(extension->extension_id(), tab_id);
         return;
@@ -1101,12 +1102,23 @@ update_extension_button(GtkButton* button, const WebExtension& extension)
     const auto tab_id = root && MAIN_IS_WINDOW(root) && main_window_get_webview_tab_view(MAIN_WINDOW(root))
         ? std::optional<int64_t>(main_window_get_current_tab_id(MAIN_WINDOW(root)).value)
         : std::nullopt;
-    const auto action = extension.action_state(tab_id);
+    const auto window_id = root && MAIN_IS_WINDOW(root)
+        ? std::optional<int64_t>(main_window_get_window_id(MAIN_WINDOW(root)).value)
+        : std::nullopt;
+    const auto action = extension.action_state(tab_id, window_id);
     gtk_widget_set_tooltip_text(GTK_WIDGET(button), action.title.value_or("").c_str());
     gtk_widget_set_sensitive(GTK_WIDGET(button), action.enabled.value_or(true));
 
     GtkWidget* icon = nullptr;
-    if(auto data = extension.action_icon_data(tab_id)) {
+    if(action.icon_data) {
+        const auto& data = *action.icon_data;
+        UNIQUE_PTR(GBytes, g_bytes_unref) bytes(g_bytes_new(data.data.data(), data.data.size()));
+        UNIQUE_PTR(GdkTexture, g_object_unref) texture(gdk_memory_texture_new(
+            data.width, data.height, GDK_MEMORY_R8G8B8A8, bytes.get(), static_cast<gsize>(data.width) * 4));
+        icon = gtk_image_new_from_paintable(GDK_PAINTABLE(texture.get()));
+        gtk_image_set_pixel_size(GTK_IMAGE(icon), 24);
+        gtk_button_set_has_frame(button, false);
+    } else if(auto data = extension.action_icon_data(action)) {
         UNIQUE_PTR(GBytes, g_bytes_unref) bytes(g_bytes_new(data->data, data->datalen));
         UNIQUE_PTR(GdkTexture, g_object_unref) texture(gdk_texture_new_from_bytes(bytes.get(), nullptr));
         if(texture) {

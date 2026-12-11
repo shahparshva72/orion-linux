@@ -45,28 +45,52 @@ dictionary ActionTabDetails {
     optional integer tabId;
 };
 
+[AdditionalProperties=false]
+dictionary ActionBadgeDetails {
+    optional integer tabId;
+
+    [Tags=Firefox]
+    optional integer windowId;
+};
+
 callback ActionStringCallback = void(string value);
 callback ActionBooleanCallback = void(boolean enabled);
+callback ActionColorCallback = void(any color);
 
 [Tags=Chrome,Firefox,BackgroundScript,ExtensionPage]
 [Global="action"]
 interface Action {
     event onClicked(tabs.Tab tab);
 
+    [Implementation=JavaScript("Action.setBadgeBackgroundColor")]
     function Promise<void> setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details);
 
     [Tags=Chrome]
+    [Implementation=JavaScript("Action.setBadgeBackgroundColor")]
     function void setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details, ActionVoidCallback callback);
+
+    [Internal]
+    function Promise<void> __setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details);
+
+    function Promise<any> getBadgeBackgroundColor(ActionBadgeDetails details);
+
+    [Tags=Chrome]
+    function void getBadgeBackgroundColor(ActionBadgeDetails details, ActionColorCallback callback);
 
     function Promise<void> setBadgeText(ActionBadgeTextDetails details);
 
     [Tags=Chrome]
     function void setBadgeText(ActionBadgeTextDetails details, ActionVoidCallback callback);
 
+    [Implementation=JavaScript("Action.setIcon")]
     function Promise<void> setIcon(ActionSetIconDetails details);
 
     [Tags=Chrome]
+    [Implementation=JavaScript("Action.setIcon")]
     function void setIcon(ActionSetIconDetails details, ActionVoidCallback callback);
+
+    [Internal]
+    function Promise<void> __setIcon(ActionSetIconDetails details);
 
     function Promise<void> setTitle(ActionTitleDetails details);
 
@@ -88,10 +112,10 @@ interface Action {
     [Tags=Chrome]
     function void getPopup(ActionTabDetails details, ActionStringCallback callback);
 
-    function Promise<string> getBadgeText(ActionTabDetails details);
+    function Promise<string> getBadgeText(ActionBadgeDetails details);
 
     [Tags=Chrome]
-    function void getBadgeText(ActionTabDetails details, ActionStringCallback callback);
+    function void getBadgeText(ActionBadgeDetails details, ActionStringCallback callback);
 
     function Promise<void> enable(optional integer tabId);
 
@@ -114,20 +138,35 @@ interface Action {
 interface BrowserAction {
     event onClicked(tabs.Tab tab);
 
+    [Implementation=JavaScript("Action.setBadgeBackgroundColor")]
     function Promise<void> setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details);
 
     [Tags=Chrome]
+    [Implementation=JavaScript("Action.setBadgeBackgroundColor")]
     function void setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details, ActionVoidCallback callback);
+
+    [Internal]
+    function Promise<void> __setBadgeBackgroundColor(ActionBadgeBackgroundColorDetails details);
+
+    function Promise<any> getBadgeBackgroundColor(ActionBadgeDetails details);
+
+    [Tags=Chrome]
+    function void getBadgeBackgroundColor(ActionBadgeDetails details, ActionColorCallback callback);
 
     function Promise<void> setBadgeText(ActionBadgeTextDetails details);
 
     [Tags=Chrome]
     function void setBadgeText(ActionBadgeTextDetails details, ActionVoidCallback callback);
 
+    [Implementation=JavaScript("Action.setIcon")]
     function Promise<void> setIcon(ActionSetIconDetails details);
 
     [Tags=Chrome]
+    [Implementation=JavaScript("Action.setIcon")]
     function void setIcon(ActionSetIconDetails details, ActionVoidCallback callback);
+
+    [Internal]
+    function Promise<void> __setIcon(ActionSetIconDetails details);
 
     function Promise<void> setTitle(ActionTitleDetails details);
 
@@ -149,10 +188,10 @@ interface BrowserAction {
     [Tags=Chrome]
     function void getPopup(ActionTabDetails details, ActionStringCallback callback);
 
-    function Promise<string> getBadgeText(ActionTabDetails details);
+    function Promise<string> getBadgeText(ActionBadgeDetails details);
 
     [Tags=Chrome]
-    function void getBadgeText(ActionTabDetails details, ActionStringCallback callback);
+    function void getBadgeText(ActionBadgeDetails details, ActionStringCallback callback);
 
     function Promise<void> enable(optional integer tabId);
 

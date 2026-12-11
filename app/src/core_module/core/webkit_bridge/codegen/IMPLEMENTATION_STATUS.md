@@ -40,21 +40,23 @@ described as "in memory" below is scoped to one `WebExtensionsRuntimeImpl`
 
 ### `action` and `browserAction`
 
-- **Implemented:** badge color/text, title, popup, icon path, and enabled-state
-  updates feed the toolbar model. Title, popup, badge text, and enabled state
-  can be queried. Tab overrides fall back to extension defaults; invalid tab
-  IDs reject. Toolbar clicks open the configured popup or dispatch the selected
-  tab via `action.onClicked` (MV3) or `browserAction.onClicked` (MV2).
-- **Limitations:** overrides are in memory. `openPopup`, badge color reads,
-  rendering `ImageData` icons, and Firefox window-specific state are not implemented.
+- **Implemented:** badge color/text, title, popup, icon path or pixels, and
+  enabled state feed the toolbar model. Badge colors and resolved popup URLs
+  can be queried. Firefox badge and icon setters support window overrides,
+  with tab overrides taking precedence. Toolbar clicks open the configured
+  popup or dispatch the selected tab via `action.onClicked` (MV3) or
+  `browserAction.onClicked` (MV2). Click events expose eligible page details
+  according to the extension's tabs, activeTab, or declared host access.
+- **Limitations:** overrides are in memory. `openPopup` is not implemented.
 
 ### `sidePanel`
 
 - **Implemented:** the Chrome API requires `sidePanel` permission. Global
   options fall back to the manifest's `side_panel.default_path`; tab options
   can be set separately. The API can open or close a panel for a tab or window,
-  and can make the toolbar button open it. Programmatic opening requires a user
-  gesture.
+  and can make the toolbar button toggle it. Programmatic opening requires
+  native-validated activation from an action click or an extension page.
+  A panel is scoped to its backend window and can be dismissed from the host.
 - **Limitations:** options and behavior are in memory. The GTK window only
   hosts one extension panel at a time, and panel lifecycle events are not exposed.
 

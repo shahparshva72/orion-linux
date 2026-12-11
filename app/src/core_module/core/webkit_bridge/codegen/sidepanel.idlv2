@@ -21,6 +21,13 @@ dictionary SidePanelTarget {
     optional integer windowId;
 };
 
+[AdditionalProperties=false]
+dictionary SidePanelOpenRequest {
+    optional integer tabId;
+    optional integer windowId;
+    optional boolean testGesture;
+};
+
 [Tags=Chrome,BackgroundScript,ExtensionPage]
 [Global="sidePanel"]
 [Permissions="sidePanel"]
@@ -34,7 +41,7 @@ interface SidePanel {
     function Promise<void> open(SidePanelTarget options);
 
     [Internal]
-    function Promise<void> __open(SidePanelTarget options);
+    function Promise<void> __open(SidePanelOpenRequest options);
 
     function Promise<void> close(SidePanelTarget options);
 };

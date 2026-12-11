@@ -147,8 +147,8 @@ namespace //force internal linkage to avoid potential ODR violations
         
         std::shared_ptr<orion::bridge::ProfileWorld> profile_world;
         std::shared_ptr<decltype(WebExtensionsRuntime::on_side_panel_update)::Func> side_panel_update;
-        orion::ExtensionId side_panel_extension;
-        std::optional<orion::TabId> side_panel_tab;
+        orion::WindowId side_panel_window;
+        std::optional<WebExtensions::SidePanelPresentation> side_panel;
         unsigned side_panel_generation = 0;
         std::shared_ptr<orion::KagiService> kagi_service;
 
@@ -177,7 +177,8 @@ struct _MainWindow
     AdwOverlaySplitView* overlay_split_view;
     Sidebar* sidebar;
     AdwOverlaySplitView* js_sidebar_split_view;
-    AdwBin* extension_side_panel;
+    GtkWidget* extension_side_panel;
+    AdwBin* extension_side_panel_content;
 
     GtkPopover* test_popover;
 
@@ -399,6 +400,7 @@ main_window_set_property(GObject* object, guint property_id, const GValue* value
         case PROP_WINDOW_ID:
             {
                 self->wrapper.window_id = orion::WindowId(g_value_get_int64(value));
+                main_window_sync_extension_side_panel(self);
                 GWeakRef* main_window_weak = g_new(GWeakRef, 1);
                 g_weak_ref_init(main_window_weak, self);
                 g_idle_add_full(G_PRIORITY_DEFAULT, [](gpointer data){
@@ -2706,10 +2708,50 @@ main_window_get_current_extensions_runtime(MainWindow* win)
 void
 main_window_sync_extension_side_panel(MainWindow* win)
 {
-    const auto& tab = win->wrapper.side_panel_tab;
-    gtk_widget_set_visible(GTK_WIDGET(win->extension_side_panel),
-        adw_bin_get_child(win->extension_side_panel) &&
-        (!tab || (main_window_get_webview_tab_view(win) && *tab == main_window_get_current_tab_id(win))));
+    if(!win->extension_side_panel || !win->wrapper.profile_world) return;
+    auto& runtime = main_window_get_current_extensions_runtime(win);
+    auto& state = win->wrapper;
+    const auto panel = runtime.side_panel(state.window_id);
+    if(state.side_panel_window != state.window_id || state.side_panel != panel) {
+        state.side_panel_window = state.window_id;
+        state.side_panel = panel;
+        ++state.side_panel_generation;
+        adw_bin_set_child(win->extension_side_panel_content, nullptr);
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+        if(panel) {
+            main_window_get_current_webview_factory(win).web_view_for_content(
+                [weak = orion::gtk::WeakRefWrapper(win), uri = panel->uri,
+                 generation = state.side_panel_generation](WebViewRef web_view) {
+                    auto ref = weak.lock();
+                    if(!ref || !web_view) return;
+                    auto* win = MAIN_WINDOW(ref.get());
+                    if(win->wrapper.side_panel_generation != generation) return;
+                    auto* view = WEBKIT_WEB_VIEW(web_view.get());
+                    adw_bin_set_child(win->extension_side_panel_content, GTK_WIDGET(view));
+                    webkit_web_view_load_uri(view, uri.c_str());
+                    main_window_sync_extension_side_panel(win);
+                });
+        }
+#endif
+    }
+    bool visible = panel && adw_bin_get_child(win->extension_side_panel_content);
+    if(visible && main_window_get_webview_tab_view(win)) {
+        const auto tab = main_window_get_current_tab_id(win);
+        if(panel->tab_id) visible = panel->tab_id == tab;
+        else if(auto extension = runtime.extension_for_id(panel->extension_id)) {
+            visible = extension->side_panel_uri(tab.value) == panel->uri;
+        }
+    } else if(visible && panel->tab_id) {
+        visible = false;
+    }
+    gtk_widget_set_visible(win->extension_side_panel, visible);
+}
+
+static void
+on_close_extension_side_panel(GtkButton*, MainWindow* win)
+{
+    auto& runtime = main_window_get_current_extensions_runtime(win);
+    runtime.dismiss_side_panel(win->wrapper.window_id);
 }
 
 static void
@@ -2717,39 +2759,17 @@ main_window_setup_extension_side_panel(MainWindow* win)
 {
     auto& runtime = main_window_get_current_extensions_runtime(win);
     auto update = [weak = orion::gtk::WeakRefWrapper(win)](
-        orion::WindowId window_id, orion::ExtensionId extension_id,
-        std::optional<orion::TabId> tab_id, std::optional<std::string> uri) {
+        orion::WindowId window_id, orion::ExtensionId,
+        std::optional<orion::TabId>, std::optional<std::string>) {
         auto ref = weak.lock();
         if(!ref) return;
         auto* win = MAIN_WINDOW(ref.get());
-        auto& state = win->wrapper;
-        if(state.window_id != window_id) return;
-        if(!uri && (state.side_panel_extension != extension_id || state.side_panel_tab != tab_id)) return;
-
-        state.side_panel_extension = extension_id;
-        state.side_panel_tab = tab_id;
-        const auto generation = ++state.side_panel_generation;
-        adw_bin_set_child(win->extension_side_panel, nullptr);
-        main_window_sync_extension_side_panel(win);
-#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
-        if(uri) {
-            main_window_get_current_webview_factory(win).web_view_for_content(
-                [weak, uri = std::move(*uri), generation](WebViewRef web_view) {
-                    auto ref = weak.lock();
-                    if(!ref || !web_view) return;
-                    auto* win = MAIN_WINDOW(ref.get());
-                    if(win->wrapper.side_panel_generation != generation) return;
-                    auto* view = WEBKIT_WEB_VIEW(web_view.get());
-                    adw_bin_set_child(win->extension_side_panel, GTK_WIDGET(view));
-                    webkit_web_view_load_uri(view, uri.c_str());
-                    main_window_sync_extension_side_panel(win);
-                });
-        }
-#endif
+        if(win->wrapper.window_id == window_id) main_window_sync_extension_side_panel(win);
     };
     win->wrapper.side_panel_update =
         std::make_shared<decltype(runtime.on_side_panel_update)::Func>(std::move(update));
     runtime.on_side_panel_update += win->wrapper.side_panel_update;
+    main_window_sync_extension_side_panel(win);
 }
 
 WebExtensionWebViewFactory&
@@ -4791,6 +4811,8 @@ main_window_class_init(MainWindowClass* klass)
     gtk_widget_class_bind_template_child(widget_class, MainWindow, main_toolbar_view);
     gtk_widget_class_bind_template_child(widget_class, MainWindow, js_sidebar_split_view);
     gtk_widget_class_bind_template_child(widget_class, MainWindow, extension_side_panel);
+    gtk_widget_class_bind_template_child(widget_class, MainWindow, extension_side_panel_content);
+    gtk_widget_class_bind_template_callback(widget_class, on_close_extension_side_panel);
 
     gtk_widget_class_bind_template_callback(widget_class, on_create_tab);
     gtk_widget_class_bind_template_callback(widget_class, main_window_realize);

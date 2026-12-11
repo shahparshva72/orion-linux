@@ -119,9 +119,19 @@ template $MainWindow: Adw.ApplicationWindow {
                 }
               }
 
-              Adw.Bin extension_side_panel {
+              Box extension_side_panel {
+                orientation: vertical;
                 visible: false;
                 width-request: 320;
+                Button {
+                  icon-name: "window-close-symbolic";
+                  tooltip-text: _("Close extension side panel");
+                  halign: end;
+                  clicked => $on_close_extension_side_panel();
+                }
+                Adw.Bin extension_side_panel_content {
+                  vexpand: true;
+                }
               }
             };
           };

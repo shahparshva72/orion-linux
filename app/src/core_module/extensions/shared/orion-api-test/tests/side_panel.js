@@ -51,4 +51,21 @@ TestRunner.suite("Side panel", (test) => {
         chrome.test.assertTrue(true);
         chrome.test.assertFalse(false);
     });
+
+    test("disabling a presented panel closes it", async () => {
+        const panel = chrome.sidePanel;
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const target = { tabId: tab.id };
+        try {
+            await panel.setOptions({ ...target, path: "runner.html", enabled: true });
+            await chrome.test.runWithUserGesture(() => panel.open(target));
+            await panel.close(target);
+            await chrome.test.runWithUserGesture(() => panel.open(target));
+            await panel.setOptions({ ...target, enabled: false });
+            await chrome.test.assertPromiseRejects(panel.close(target),
+                "Error: No active tab-specific side panel for tabId: " + tab.id);
+        } finally {
+            await panel.setOptions({ ...target, enabled: false });
+        }
+    });
 });
