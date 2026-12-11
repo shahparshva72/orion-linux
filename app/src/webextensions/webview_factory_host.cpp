@@ -503,6 +503,42 @@ WebExtensionWebViewFactoryImpl::register_scheme(
     );
 }
 
+static bool
+is_valid_proxy_endpoint(const std::string& endpoint)
+{
+    UNIQUE_PTR(GUri, g_uri_unref) uri(g_uri_parse(endpoint.c_str(), G_URI_FLAGS_NONE, nullptr));
+    if(!uri) return false;
+    const auto* hostname = g_uri_get_host(uri.get());
+    if(!hostname || !*hostname) return false;
+    if(g_hostname_is_ip_address(hostname)) return true;
+
+    std::string_view host(hostname);
+    if(host.ends_with('.')) host.remove_suffix(1);
+    const auto dot = host.rfind('.');
+    const auto last_label = host.substr(dot == host.npos ? 0 : dot + 1);
+    if(last_label.starts_with("0x") || last_label.starts_with("0X")) {
+        return last_label.find_first_not_of("0123456789abcdefABCDEF", 2) != host.npos;
+    }
+    return !last_label.empty() && last_label.find_first_not_of("0123456789") != host.npos;
+}
+
+static bool
+is_ip_proxy_exclusion(const std::string& exclusion)
+{
+    if(g_hostname_is_ip_address(exclusion.c_str())) return true;
+    if(exclusion.find('/') != std::string::npos) {
+        UNIQUE_PTR(GInetAddressMask, g_object_unref) mask(
+            g_inet_address_mask_new_from_string(exclusion.c_str(), nullptr));
+        return bool(mask);
+    }
+    if(exclusion.find(':') == std::string::npos) return false;
+    const auto mock_uri = "http://" + exclusion;
+    UNIQUE_PTR(GUri, g_uri_unref) uri(g_uri_parse(mock_uri.c_str(), G_URI_FLAGS_NONE, nullptr));
+    const auto* host = uri ? g_uri_get_host(uri.get()) : nullptr;
+    return host && g_hostname_is_ip_address(host)
+        && (g_uri_get_port(uri.get()) > 0 || (exclusion.starts_with('[') && exclusion.ends_with(']')));
+}
+
 bool
 WebExtensionWebViewFactoryImpl::apply_network_proxy_settings(
     const orion::bridge::NetworkProxySettings& settings)
@@ -520,17 +556,19 @@ WebExtensionWebViewFactoryImpl::apply_network_proxy_settings(
         return true;
     case Mode::Fixed:
         if(!settings.default_proxy.empty()
-            && !g_uri_is_valid(settings.default_proxy.c_str(), G_URI_FLAGS_NONE, nullptr))
+            && !is_valid_proxy_endpoint(settings.default_proxy))
             return false;
         for(const auto& [scheme, uri] : settings.scheme_proxies) {
-            if(!g_uri_is_valid(uri.c_str(), G_URI_FLAGS_NONE, nullptr)) return false;
+            if(!is_valid_proxy_endpoint(uri)) return false;
         }
         std::vector<const char*> bypass{
             "localhost", "*.localhost", "127.0.0.0/8", "::1",
             "169.254.0.0/16", "fe80::/10",
         };
-        for(const auto& host : settings.bypass_hosts)
+        for(const auto& host : settings.bypass_hosts) {
+            if(!is_ip_proxy_exclusion(host)) return false;
             bypass.push_back(host.c_str());
+        }
         bypass.push_back(nullptr);
         auto* proxy = webkit_network_proxy_settings_new(
             settings.default_proxy.empty() ? nullptr : settings.default_proxy.c_str(),

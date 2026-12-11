@@ -53,15 +53,24 @@ std::string chrome_proxy_uri(const rfl::Generic& value)
     return proxy_uri(scheme, string_value(object, "host"), port);
 }
 
-std::string firefox_proxy_uri(const std::string& address, const char* scheme)
+std::string firefox_proxy_uri(std::string_view address, int port)
 {
-    const auto separator = address.rfind(':');
-    if(separator == std::string::npos) return {};
-    const auto* end = address.data() + address.size();
-    int port{};
-    const auto [parsed, error] = std::from_chars(address.data() + separator + 1, end, port);
-    if(error != std::errc{} || parsed != end) return {};
-    return proxy_uri(scheme, address.substr(0, separator), port);
+    std::string scheme = "http";
+    if(const auto prefix = address.find("://"); prefix != std::string_view::npos) {
+        scheme = address.substr(0, prefix);
+        if(scheme != "http" && scheme != "https") return {};
+        port = scheme == "https" ? 443 : 80;
+        address.remove_prefix(prefix + 3);
+    }
+    const auto host_end = address.starts_with('[') ? address.find(']') : 0;
+    if(host_end == std::string_view::npos) return {};
+    const auto separator = address.find(':', host_end);
+    if(separator != std::string_view::npos) {
+        const auto* end = address.data() + address.size();
+        const auto [parsed, error] = std::from_chars(address.data() + separator + 1, end, port);
+        if(error != std::errc{} || parsed != end) return {};
+    }
+    return proxy_uri(scheme, std::string(address.substr(0, separator)), port);
 }
 
 bool add_bypass(Settings& settings, std::string host)
@@ -95,7 +104,7 @@ std::variant<Settings, std::string> parse_settings(const rfl::Generic& value, bo
             const auto address = field.value().to_string();
             if(!address) return "Invalid proxy server";
             if(address.value().empty()) continue;
-            auto uri = firefox_proxy_uri(address.value(), "http");
+            auto uri = firefox_proxy_uri(address.value(), key == std::string_view("ssl") ? 443 : 80);
             if(uri.empty()) return "Invalid proxy server";
             settings.scheme_proxies.emplace(scheme, std::move(uri));
         }
@@ -133,6 +142,16 @@ std::variant<Settings, std::string> parse_settings(const rfl::Generic& value, bo
                     return "Unsupported proxy bypass pattern";
             }
         }
+        const auto proxy_for = [&](const char* scheme) -> const std::string& {
+            const auto proxy = settings.scheme_proxies.find(scheme);
+            return proxy == settings.scheme_proxies.end() ? settings.default_proxy : proxy->second;
+        };
+        const auto& http = proxy_for("http");
+        const auto& https = proxy_for("https");
+        const auto& websocket = !settings.default_proxy.empty() ? settings.default_proxy
+            : !https.empty() ? https : http;
+        if(http != websocket || https != websocket)
+            return "Unsupported proxy rules: WebSocket handshakes share HTTP and HTTPS proxy settings";
     }
     if(settings.default_proxy.empty() && settings.scheme_proxies.empty())
         return "Missing fixed proxy server";
@@ -170,6 +189,7 @@ Object settings_value(const Settings& settings, bool firefox)
             const auto found = settings.scheme_proxies.find(scheme);
             const auto& uri = found != settings.scheme_proxies.end() ? found->second : settings.default_proxy;
             if(uri.starts_with("http://")) value[key] = uri.substr(7);
+            else if(uri.starts_with("https://")) value[key] = uri;
         }
         return value;
     }

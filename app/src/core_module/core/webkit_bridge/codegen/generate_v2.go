@@ -2225,6 +2225,8 @@ func generateJSFragment(
 	var sb strings.Builder
 	if includePreamble {
 		sb.WriteString(`(function () {
+    const proxySettingsToken = window.__webextensions_proxy_settings_token__;
+    delete window.__webextensions_proxy_settings_token__;
     const __bridge_v2__ = {
         nativeCallHandler: window.__webextensions_native_call_handler__ || "nativeCallBridge",
         nativeEventHandler: window.__webextensions_native_event_handler__ || "nativeEventBridge",
@@ -2247,9 +2249,15 @@ func generateJSFragment(
         },
         postMessage(className, fn, args) {
             return new Promise((resolve, reject) => {
+                const isProxySettings = className === "ChromeProxySettings" || className === "FirefoxProxySettings";
+                if(isProxySettings && !proxySettingsToken) {
+                    reject(new Error("proxy.settings requires a top-level extension page"));
+                    return;
+                }
                 const promise = this.nextPromiseId++;
                 this.promiseRegistry[promise] = {resolve, reject};
                 const payload = {version: 2, class: className, function: fn, arguments: JSON.stringify(args), promise};
+                if(isProxySettings) payload.proxy_settings_token = proxySettingsToken;
                 window.webkit.messageHandlers[this.nativeCallHandler].postMessage(JSON.stringify(payload));
             });
         },
