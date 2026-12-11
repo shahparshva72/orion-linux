@@ -41,6 +41,7 @@ TabBar* header_bar_get_compact_page_content_tabbar(HeaderBar* self);
 void header_bar_set_sidebar_button_toggled_callback(HeaderBar* self, ToggleSidebarCallback cb, gpointer user_data);
 void header_bar_set_sidebar_button_visible(HeaderBar* self, gboolean visible);
 void header_bar_popdown_all_popovers(HeaderBar* self);
+void header_bar_sync_extension_actions(HeaderBar* self);
 GtkButton* header_bar_get_page_zoom_button(HeaderBar* self);
 GtkButton* header_bar_get_popup_blocked_button(HeaderBar* self);
 void header_bar_show_popup_blocked_message(HeaderBar* self);

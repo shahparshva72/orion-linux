@@ -18,16 +18,16 @@ struct _ExtensionPopover
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
     WebKitWebView* content_webview;
 #endif
-    orion::ExtensionId id;
+    gchar* uri;
 };
 
 G_DEFINE_TYPE(ExtensionPopover, extension_popover, GTK_TYPE_POPOVER)
 
 GtkPopover*
-extension_popover_new(orion::ExtensionId id)
+extension_popover_new(const char* uri)
 {
     ExtensionPopover* self = EXTENSION_POPOVER(g_object_new(EXTENSION_POPOVER_TYPE, NULL));
-    self->id = id;
+    self->uri = g_strdup(uri);
 	return GTK_POPOVER(self);
 }
 
@@ -39,7 +39,7 @@ extension_popover_attached(GtkWidget* widget)
     ExtensionPopover* self = EXTENSION_POPOVER(widget);
     orion::gtk::WeakRefWrapper weak_ref(self);
     WebExtensionWebViewFactory& factory = main_window_get_current_webview_factory(MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(widget))));
-    factory.web_view_for_extension_popup(self->id, [weak_ref](WebViewRef web_view){
+    factory.web_view_for_content([weak_ref](WebViewRef web_view){
         auto ref = weak_ref.lock();
         if(!ref || !web_view) {
             return;
@@ -50,6 +50,7 @@ extension_popover_attached(GtkWidget* widget)
         WebKitWebView* content_webview = WEBKIT_WEB_VIEW(web_view.release());
         self->content_webview = content_webview;
         adw_bin_set_child(self->content_bin, GTK_WIDGET(self->content_webview));
+        webkit_web_view_load_uri(self->content_webview, self->uri);
 #endif // defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
     });
 }
@@ -57,7 +58,6 @@ extension_popover_attached(GtkWidget* widget)
 static void
 extension_popover_init(ExtensionPopover* self)
 {
-    std::construct_at(&self->id);
 	gtk_widget_init_template(GTK_WIDGET(self));
 }
 
@@ -65,7 +65,7 @@ static void
 extension_popover_finalize(GObject* gobject)
 {
     ExtensionPopover* self = EXTENSION_POPOVER(gobject);
-    std::destroy_at(&self->id);
+    g_free(self->uri);
     G_OBJECT_CLASS(extension_popover_parent_class)->finalize(gobject);
 }
 

@@ -93,7 +93,7 @@ template $MainWindow: Adw.ApplicationWindow {
             content: Box page_content_box {
               vexpand: true;
               hexpand: true;
-              orientation: vertical;
+              orientation: horizontal;
 
               styles ["gray-background"]
 
@@ -116,6 +116,21 @@ template $MainWindow: Adw.ApplicationWindow {
 
                     Label link_label{}
                   }
+                }
+              }
+
+              Box extension_side_panel {
+                orientation: vertical;
+                visible: false;
+                width-request: 320;
+                Button {
+                  icon-name: "window-close-symbolic";
+                  tooltip-text: _("Close extension side panel");
+                  halign: end;
+                  clicked => $on_close_extension_side_panel();
+                }
+                Adw.Bin extension_side_panel_content {
+                  vexpand: true;
                 }
               }
             };

@@ -96,6 +96,8 @@
 
     const test = {};
     let invokeNative = null;
+    let userGestureDepth = 0;
+    implementations["Test.hasUserGesture"] = () => userGestureDepth > 0;
 
     function consume(operation) {
         if (operation && typeof operation.catch === "function") {
@@ -235,6 +237,33 @@
                 throw new Error(
                     `${message ? message + ": " : ""}assertRejects: expected ${fmt(expected)}, got ${fmt(msg)}`
                 );
+            }
+        };
+
+        test.assertPromiseRejects = async (promise, expected) => {
+            try {
+                await promise;
+            } catch (error) {
+                test.assertEq(expected, String(error));
+                return;
+            }
+            throw new Error("assertPromiseRejects: promise did not reject");
+        };
+
+        test.runWithUserGesture = (callback) => {
+            const c = current;
+            userGestureDepth++;
+            try {
+                const result = callback();
+                if (c && result && typeof result.then === "function") {
+                    c.pending++;
+                    result.then(() => onCallbackFired(c), (error) => {
+                        settle(c, false, error?.message || String(error), error?.stack);
+                    });
+                }
+                return result;
+            } finally {
+                userGestureDepth--;
             }
         };
 
@@ -423,6 +452,8 @@
         assertDeepEq: ["expected", "actual", "message"],
         assertThrows: ["test", "argument1", "argument2", "argument3"],
         assertRejects: ["promise", "expected", "message"],
+        assertPromiseRejects: ["promise", "expected"],
+        runWithUserGesture: ["callback"],
         assertResolves: ["promise", "message"],
         assertSafe: ["test", "message"],
         assertSafeResolve: ["test", "message"],

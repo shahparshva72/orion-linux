@@ -13,7 +13,7 @@ JavaScript implementation shims declared by `Implementation=JavaScript(...)` are
 
 | IDL | IDL status | C++ status | Notes |
 | --- | --- | --- | --- |
-| `action.idlv2` | **Partial** | **Mock** | Declares badge background, badge text, and icon setters only. The native methods currently resolve without updating Orion's toolbar model. |
+| `action.idlv2` | **Partial** | **Partial** | `action` and `browserAction` share toolbar state, setters, getters, and click dispatch. |
 | `alarms.idlv2` | **Full** | **Limited** | Create, query, clear, and `onAlarm` scheduling work in memory. Alarms and `persistAcrossSessions` are not persisted across browser restarts. |
 | `contextmenus.idlv2` | **Full** | **Partial** | Chrome `contextMenus` and Firefox `contextMenus`/`menus` are declared. Core owns validated menu state and event dispatch; the application-side bridge still needs to render the supplied model. |
 | `extension.idlv2` | **Full** | **Partial** | Identity, URL, legacy request routing, and access checks are wired. `getViews` and `getBackgroundPage` return conservative placeholders, and `setUpdateUrlData` is a no-op. |
@@ -22,6 +22,7 @@ JavaScript implementation shims declared by `Implementation=JavaScript(...)` are
 | `permissions.idlv2` | **Full** | **Partial** | Manifest permissions can be queried and checked. New grants are not prompted or persisted, removal always fails, host-access requests are unimplemented, and change events are not emitted. |
 | `runtime.idlv2` | **Partial** | **Partial** | Chrome/Firefox members and overloads are broadly represented, but manifest-version, permission, platform, and other feature predicates are approximated by tags. Messaging and extension ports work; many lifecycle, update, platform, context, native-messaging, and browser-control operations remain default rejections or limited shims. |
 | `scripting.idlv2` | **Full** | **Mock** | The complete Chrome/Firefox surface is active on the v2 bridge. The native harness intentionally uses generated rejection stubs for every operation. |
+| `sidepanel.idlv2` | **Partial** | **Partial** | Chrome side-panel options, panel behavior, and open/close requests are wired to a GTK panel. |
 | `storage.idlv2` | **Full** | **Partial** | CRUD, defaults, keys, byte accounting, quotas, access levels, and scoped change events work. `sync` has no remote synchronization backend, and `managed` has no enterprise-policy source. |
 | `tabs.idlv2` | **Partial** | **Partial** | Declares `getCurrent`, `query`, and common tab events. The current or selected active Orion tab can be returned, but query filters are ignored and events are not connected to Orion's tab model. |
 | `webnavigation.idlv2` | **Full** | **Mock** | Declares the Chrome and Firefox frame-query methods and navigation events. Frame queries return placeholders, and browser navigation is not yet dispatched to registered listeners. |
@@ -37,14 +38,27 @@ profile; JavaScript arguments cannot select a different identity. Runtime state
 described as "in memory" below is scoped to one `WebExtensionsRuntimeImpl`
 (profile/private-mode sandbox) unless noted otherwise.
 
-### `action`
+### `action` and `browserAction`
 
-- **Implemented:** `setBadgeBackgroundColor`, `setBadgeText`, and `setIcon`
-  accept the declared Promise and callback forms and resolve successfully.
-- **Gotchas:** the values are discarded. There is no per-tab/per-window action
-  state, icon decoding, toolbar update, or action click event in this v2 IDL.
-- **TODO:** connect mutations to Orion's toolbar/action model, add state/query
-  methods and click events, and honor tab/window targeting.
+- **Implemented:** badge color/text, title, popup, icon path or pixels, and
+  enabled state feed the toolbar model. Badge colors and resolved popup URLs
+  can be queried. Firefox badge and icon setters support window overrides,
+  with tab overrides taking precedence. Toolbar clicks open the configured
+  popup or dispatch the selected tab via `action.onClicked` (MV3) or
+  `browserAction.onClicked` (MV2). Click events expose eligible page details
+  according to the extension's tabs, activeTab, or declared host access.
+- **Limitations:** overrides are in memory. `openPopup` is not implemented.
+
+### `sidePanel`
+
+- **Implemented:** the Chrome API requires `sidePanel` permission. Global
+  options fall back to the manifest's `side_panel.default_path`; tab options
+  can be set separately. The API can open or close a panel for a tab or window,
+  and can make the toolbar button toggle it. Programmatic opening requires
+  native-validated activation from an action click or an extension page.
+  A panel is scoped to its backend window and can be dismissed from the host.
+- **Limitations:** options and behavior are in memory. The GTK window only
+  hosts one extension panel at a time, and panel lifecycle events are not exposed.
 
 ### `alarms`
 
@@ -291,9 +305,7 @@ These APIs still use the v1 generator and therefore do not benefit from v2's
 declarative security-profile and permission filtering. Transitioning them to
 IDL v2 is part of completing the public API surface.
 
-### `browserAction` and `pageAction`
+### `pageAction`
 
-- The legacy browser/page-action schemas expose event placeholders only. The
-  runtime includes `pageAction` but does not dispatch clicks; `browserAction` is
-  not included in the active implementation list. New work should target the v2
-  `action` API instead of extending these shims.
+- The legacy schema exposes an event placeholder; the runtime does not
+  dispatch clicks.

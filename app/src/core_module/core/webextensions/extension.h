@@ -1,9 +1,11 @@
 #pragma once
 
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
+#include <rfl/Generic.hpp>
 
 #include <core/dto/profile_dto.h>
 #include <core/dto/extension_dto.h>
@@ -34,6 +36,27 @@ struct WebExtensionContentScript {
     bool all_frames = false;
 };
 
+struct ExtensionActionIcon {
+    int width;
+    int height;
+    std::vector<uint8_t> data;
+};
+
+struct ExtensionActionState {
+    std::optional<std::string> title;
+    std::optional<std::string> popup;
+    std::optional<std::string> badge_text;
+    std::optional<rfl::Generic> badge_color;
+    std::optional<rfl::Generic> icon_path;
+    std::optional<ExtensionActionIcon> icon_data;
+    std::optional<bool> enabled;
+};
+
+struct ExtensionSidePanelOptions {
+    std::optional<std::string> path;
+    std::optional<bool> enabled;
+};
+
 class WebExtension {
 public:
     virtual ~WebExtension() {};
@@ -57,7 +80,25 @@ public:
 
     virtual std::optional<std::string> default_locale() const = 0;
 
+    ExtensionActionState& action_override(std::optional<int64_t> tab_id, std::optional<int64_t> window_id);
+    ExtensionActionState action_state(std::optional<int64_t> tab_id, std::optional<int64_t> window_id) const;
+    std::optional<std::string> action_popup_uri(std::optional<int64_t> tab_id, std::optional<int64_t> window_id) const;
+    std::optional<WebExtensionResourceData> action_icon_data(const ExtensionActionState& state) const;
+    MulticastDelegate<> on_action_update;
+
+    ExtensionSidePanelOptions& side_panel_override(std::optional<int> tab_id);
+    ExtensionSidePanelOptions side_panel_options(std::optional<int> tab_id) const;
+    bool has_side_panel_override(int tab_id) const;
+    std::optional<std::string> side_panel_uri(std::optional<int> tab_id) const;
+    bool open_side_panel_on_action_click = false;
+
 private:
+    ExtensionActionState m_action_override;
+    std::map<int64_t, ExtensionActionState> m_tab_action_overrides;
+    std::map<int64_t, ExtensionActionState> m_window_action_overrides;
+    ExtensionSidePanelOptions m_side_panel_override;
+    std::map<int, ExtensionSidePanelOptions> m_tab_side_panel_overrides;
+
     static std::shared_ptr<WebExtension> create(
         orion::ExtensionId extension_id,
         std::shared_ptr<WebExtensionResources> resources,

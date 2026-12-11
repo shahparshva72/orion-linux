@@ -143,7 +143,6 @@ add_interface(
     core/webkit_bridge/codegen/extension_list.json.idl
     core/webkit_bridge/codegen/manifest.json.idl
 
-    core/webkit_bridge/codegen/browseraction.idl
     core/webkit_bridge/codegen/pageaction.idl
 )
 
@@ -160,6 +159,7 @@ add_interface_v2(
     core/webkit_bridge/codegen/tabs.idlv2
     core/webkit_bridge/codegen/windows.idlv2
     core/webkit_bridge/codegen/action.idlv2
+    core/webkit_bridge/codegen/sidepanel.idlv2
     core/webkit_bridge/codegen/i18n.idlv2
     core/webkit_bridge/codegen/notifications.idlv2
     core/webkit_bridge/codegen/storage.idlv2
@@ -217,6 +217,7 @@ add_library(orion_core ${_orion_core_lib_type}
     core/webextensions/extension.cpp
     core/webextensions/private/alarms.cpp
     core/webextensions/private/action_v2.cpp
+    core/webextensions/private/side_panel.cpp
     core/webextensions/private/extension_api.cpp
     core/webextensions/private/permissions.cpp
     core/webextensions/private/proxy.cpp

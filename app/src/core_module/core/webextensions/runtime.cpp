@@ -521,6 +521,7 @@ bool
 WebExtensionsRuntimeImpl::remove_extension(const ExtensionId& extension_id)
 {
     if(m_extensions.erase(extension_id)) {
+        refresh_side_panels(extension_id);
         static_cast<ContextMenusV2Impl*>(this)->clear_extension(extension_id.value);
         static_cast<ProxySettingsImpl*>(this)->clear_extension(extension_id.value);
         log_debug("WebExtensionsRuntime> Removed extension {%s}", extension_id.value.c_str());
@@ -639,9 +640,13 @@ WebExtensionsRuntimeImpl::reload_extension(const ExtensionId& extension_id)
 void WebExtensionsRuntimeImpl::clear_extensions()
 {
     static_cast<ContextMenusV2Impl*>(this)->clear_all();
-    for(const auto& [extension_id, extension] : m_extensions)
+    std::vector<orion::ExtensionId> extensions;
+    for(const auto& [extension_id, extension] : m_extensions) {
+        extensions.push_back(extension_id);
         static_cast<ProxySettingsImpl*>(this)->clear_extension(extension_id.value);
+    }
     m_extensions.clear();
+    for(const auto& id : extensions) refresh_side_panels(id);
 }
 
 ProfileId
@@ -718,6 +723,70 @@ WebExtensionsRuntimeImpl::script_source_for_extension(
 }
 
 void
+WebExtensionsRuntimeImpl::click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id)
+{
+    ActionV2Impl::click_action(extension_id, tab_id);
+}
+
+std::optional<SidePanelPresentation>
+WebExtensionsRuntime::side_panel(orion::WindowId window_id) const
+{
+    const auto panel = m_side_panels.find(window_id);
+    return panel == m_side_panels.end() ? std::nullopt : std::optional(panel->second);
+}
+
+void
+WebExtensionsRuntime::show_side_panel(orion::WindowId window_id, SidePanelPresentation panel)
+{
+    if(side_panel(window_id) == panel) return;
+    m_side_panels.insert_or_assign(window_id, panel);
+    on_side_panel_update(window_id, panel.extension_id, panel.tab_id, panel.uri);
+}
+
+void
+WebExtensionsRuntime::dismiss_side_panel(orion::WindowId window_id)
+{
+    auto panel = m_side_panels.extract(window_id);
+    if(!panel.empty()) {
+        on_side_panel_update(window_id, panel.mapped().extension_id, panel.mapped().tab_id, std::nullopt);
+    }
+}
+
+void
+WebExtensionsRuntime::refresh_side_panels(const orion::ExtensionId& extension_id)
+{
+    const auto extension = extension_for_id(extension_id);
+    for(auto it = m_side_panels.begin(); it != m_side_panels.end();) {
+        const auto [window_id, panel] = *it++;
+        if(panel.extension_id != extension_id) continue;
+        const auto tab_id = panel.tab_id ? std::optional<int>(panel.tab_id->value) : std::nullopt;
+        const auto uri = extension ? extension->side_panel_uri(tab_id) : std::nullopt;
+        if(!uri) dismiss_side_panel(window_id);
+        else if(*uri != panel.uri) show_side_panel(window_id, {extension_id, panel.tab_id, *uri});
+        else on_side_panel_update(window_id, extension_id, panel.tab_id, panel.uri);
+    }
+}
+
+bool
+WebExtensionsRuntimeImpl::open_side_panel_on_action_click(
+    const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id)
+{
+    auto extension = extension_for_id(extension_id);
+    if(!extension || !extension->open_side_panel_on_action_click) return false;
+    const auto uri = extension->side_panel_uri(tab_id.value);
+    if(!uri) return false;
+    const auto tab = extension->has_side_panel_override(tab_id.value)
+        ? std::optional{tab_id} : std::nullopt;
+    const auto panel = side_panel(window_id);
+    if(panel && panel->extension_id == extension_id && panel->tab_id == tab) {
+        dismiss_side_panel(window_id);
+    } else {
+        show_side_panel(window_id, {extension_id, tab, *uri});
+    }
+    return true;
+}
+
+void
 WebExtensionsRuntimeImpl::configure_web_view(
     orion::bridge::WebViewBridge& web_view_bridge)
 {
@@ -776,6 +845,7 @@ WebExtensionsRuntimeImpl::configure_web_view(
     std::vector<std::string> popup_matches;
     std::vector<std::string> sidebar_matches;
     std::vector<std::string> background_matches;
+    std::vector<std::string> side_panel_matches;
     std::vector<ContentScriptRegistration> content_script_bridges;
     auto proxy_settings_tokens = std::make_shared<ProxySettingsTokens>();
     std::random_device random;
@@ -790,6 +860,10 @@ WebExtensionsRuntimeImpl::configure_web_view(
                 + extension->extension_id().value + "/*"
         };
         extension_page_matches.push_back(extension_matches.front());
+        const auto permissions = extension->permissions();
+        if(std::ranges::find(permissions, "sidePanel") != permissions.end()) {
+            side_panel_matches.push_back(extension_matches.front());
+        }
 
         std::vector<std::string> extension_background_matches;
         append_document_match(
@@ -994,6 +1068,7 @@ WebExtensionsRuntimeImpl::configure_web_view(
     };
     register_profile_bridge(v2::SecurityProfile::ExtensionPage);
     register_profile_bridge(v2::SecurityProfile::BackgroundScript);
+    watch_page_activation(web_view_bridge, side_panel_matches);
 
     for(const auto& bridge : content_script_bridges) {
         auto content_context = std::make_shared<NativeBridgeContext>(
