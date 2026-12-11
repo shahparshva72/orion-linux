@@ -5,7 +5,12 @@ install(TARGETS WebKit EXPORT orion_coreConfig
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
-if(ENABLE_WEBKIT)
+if(ENABLE_WEBKIT AND ORION_USE_SYSTEM_WEBKIT)
+    pkg_check_modules(SYSTEM_WEBKIT REQUIRED IMPORTED_TARGET webkitgtk-6.0)
+    set(WebKit_FOUND 1)
+    target_link_libraries(WebKit PUBLIC PkgConfig::SYSTEM_WEBKIT)
+    target_compile_definitions(WebKit PUBLIC ENABLE_WEBKIT=1)
+elseif(ENABLE_WEBKIT)
 	set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${WEBKIT_SOURCE_DIR}/Source/cmake")
 #   the find_package wouldn't find libsoup aparently not using pkg-config to do so
 #   hence calling directly the pkg-config supplied method which obviously succeeds
