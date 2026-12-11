@@ -39,7 +39,40 @@ sorted_values(const std::set<std::string>& values)
     return {values.begin(), values.end()};
 }
 
+std::optional<PermissionManifest>
+permission_manifest(const WebExtension& extension)
+{
+    const auto data = extension.resources().data_for_path("manifest.json");
+    if(!data) return std::nullopt;
+    auto manifest = rfl::json::read<PermissionManifest>(
+        std::string(reinterpret_cast<const char*>(data->data), data->datalen));
+    return manifest ? std::optional(*manifest) : std::nullopt;
+}
+
 } // namespace
+
+bool
+PermissionsImpl::has_declared_host_access(const WebExtension& extension, const std::string& scheme,
+    const std::string& host)
+{
+    if((scheme != "http" && scheme != "https") || host.empty()) return false;
+    const auto matches = [&](const std::string& pattern) {
+        if(pattern == "<all_urls>") return true;
+        const auto separator = pattern.find("://");
+        if(separator == std::string::npos) return false;
+        const auto protocol = pattern.substr(0, separator);
+        if(protocol != "*" && protocol != scheme) return false;
+        const auto start = separator + 3;
+        const auto path = pattern.find('/', start);
+        if(path == std::string::npos) return false;
+        const auto domain = pattern.substr(start, path - start);
+        return domain == "*" || domain == host ||
+            (domain.starts_with("*.") && (host == domain.substr(2) || host.ends_with(domain.substr(1))));
+    };
+    if(std::ranges::any_of(extension.permissions(), matches)) return true;
+    const auto manifest = permission_manifest(extension);
+    return manifest && manifest->host_permissions && std::ranges::any_of(*manifest->host_permissions, matches);
+}
 
 void
 PermissionsImpl::set_profile_world(
@@ -154,23 +187,17 @@ PermissionsImpl::active_permissions_for(const std::string& extension_id) const
         add_permission(permission);
     }
 
-    const auto manifest_data = extension->resources().data_for_path("manifest.json");
-    if(manifest_data) {
-        const std::string manifest_json(
-            reinterpret_cast<const char*>(manifest_data->data), manifest_data->datalen);
-        auto manifest = rfl::json::read<PermissionManifest>(manifest_json);
-        if(manifest) {
-            for(const auto& origin : manifest->host_permissions.value_or(std::vector<std::string>())) {
-                origins.insert(origin);
-            }
-            if(manifest->browser_specific_settings
-                && manifest->browser_specific_settings->gecko
-                && manifest->browser_specific_settings->gecko->data_collection_permissions) {
-                const auto& declared =
-                    manifest->browser_specific_settings->gecko->data_collection_permissions->required;
-                const auto declared_values = declared.value_or(std::vector<std::string>());
-                data_collection.insert(declared_values.begin(), declared_values.end());
-            }
+    if(auto manifest = permission_manifest(*extension)) {
+        for(const auto& origin : manifest->host_permissions.value_or(std::vector<std::string>())) {
+            origins.insert(origin);
+        }
+        if(manifest->browser_specific_settings
+            && manifest->browser_specific_settings->gecko
+            && manifest->browser_specific_settings->gecko->data_collection_permissions) {
+            const auto& declared =
+                manifest->browser_specific_settings->gecko->data_collection_permissions->required;
+            const auto declared_values = declared.value_or(std::vector<std::string>());
+            data_collection.insert(declared_values.begin(), declared_values.end());
         }
     }
 

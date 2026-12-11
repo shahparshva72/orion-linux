@@ -54,11 +54,98 @@ make_uri(const WebExtension& extension, const std::optional<std::string>& path)
     if(!path || path->empty()) {
         return std::nullopt;
     }
-    std::string prefix = extension.resources().scheme() + "://" + extension.extension_id().value;
-    if(path.value()[0] != '/') {
-        prefix += "/";
+    const auto origin = extension.resources().scheme() + "://" + extension.extension_id().value;
+    if(path->starts_with(origin + "/")) return path;
+    return origin + (path->front() == '/' ? "" : "/") + *path;
+}
+
+ExtensionActionState&
+WebExtension::action_override(std::optional<int64_t> tab_id, std::optional<int64_t> window_id)
+{
+    if(tab_id) return m_tab_action_overrides[*tab_id];
+    if(window_id) return m_window_action_overrides[*window_id];
+    return m_action_override;
+}
+
+ExtensionActionState
+WebExtension::action_state(std::optional<int64_t> tab_id, std::optional<int64_t> window_id) const
+{
+    const auto tab = tab_id ? m_tab_action_overrides.find(*tab_id) : m_tab_action_overrides.end();
+    const auto window = window_id ? m_window_action_overrides.find(*window_id) : m_window_action_overrides.end();
+    const ExtensionActionState empty;
+    const auto& local = tab == m_tab_action_overrides.end() ? empty : tab->second;
+    const auto& group = window == m_window_action_overrides.end() ? empty : window->second;
+    const auto& icon = (local.icon_data || local.icon_path) ? local
+        : (group.icon_data || group.icon_path) ? group : m_action_override;
+    const auto& manifest = resources().manifest();
+    const auto action = (manifest.manifest_version.value_or(2) == 3
+        ? manifest.action : manifest.browser_action).value_or(ManifestBrowserAction());
+    return {
+        .title = coalesce(local.title, group.title, m_action_override.title, action.default_title, manifest.name),
+        .popup = coalesce(local.popup, group.popup, m_action_override.popup, action.default_popup),
+        .badge_text = coalesce(local.badge_text, group.badge_text, m_action_override.badge_text),
+        .badge_color = coalesce(local.badge_color, group.badge_color, m_action_override.badge_color),
+        .icon_path = icon.icon_path,
+        .icon_data = icon.icon_data,
+        .enabled = coalesce(local.enabled, group.enabled, m_action_override.enabled),
+    };
+}
+
+std::optional<std::string>
+WebExtension::action_popup_uri(std::optional<int64_t> tab_id, std::optional<int64_t> window_id) const
+{
+    return make_uri(*this, action_state(tab_id, window_id).popup);
+}
+
+std::optional<WebExtensionResourceData>
+WebExtension::action_icon_data(const ExtensionActionState& state) const
+{
+    const auto& path = state.icon_path;
+    if(path) {
+        if(auto* value = std::get_if<std::string>(&path->variant())) {
+            return resources().data_for_path(*value);
+        }
+        if(auto* values = std::get_if<rfl::Generic::Object>(&path->variant()); values && !values->empty()) {
+            if(auto* value = std::get_if<std::string>(&values->crbegin()->second.variant())) {
+                return resources().data_for_path(*value);
+            }
+        }
     }
-    return prefix + path.value();
+    return default_icon_data();
+}
+
+ExtensionSidePanelOptions&
+WebExtension::side_panel_override(std::optional<int> tab_id)
+{
+    return tab_id ? m_tab_side_panel_overrides[*tab_id] : m_side_panel_override;
+}
+
+bool
+WebExtension::has_side_panel_override(int tab_id) const
+{
+    return m_tab_side_panel_overrides.contains(tab_id);
+}
+
+ExtensionSidePanelOptions
+WebExtension::side_panel_options(std::optional<int> tab_id) const
+{
+    if(tab_id) {
+        if(auto it = m_tab_side_panel_overrides.find(*tab_id); it != m_tab_side_panel_overrides.end()) {
+            return it->second;
+        }
+    }
+    const auto manifest_panel = resources().manifest().side_panel;
+    auto options = m_side_panel_override;
+    if(!options.path && manifest_panel) options.path = manifest_panel->default_path;
+    if(!options.enabled && options.path) options.enabled = true;
+    return options;
+}
+
+std::optional<std::string>
+WebExtension::side_panel_uri(std::optional<int> tab_id) const
+{
+    const auto options = side_panel_options(tab_id);
+    return options.enabled.value_or(false) ? make_uri(*this, options.path) : std::nullopt;
 }
 
 WebExtensionImpl::WebExtensionImpl(

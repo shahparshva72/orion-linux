@@ -581,10 +581,17 @@ on_page_selected(AdwTabView* self, GParamSpec* pspec, gpointer user_data)
     g_signal_connect_object(child, "notify::can-go-forward", G_CALLBACK(orion_webview_tab_view_navigation_notify), view, G_CONNECT_SWAPPED);
     view->cpp_data.prev_selected_page_child_weak.reset(child);
 
+    GtkRoot* root = gtk_widget_get_root(GTK_WIDGET(view));
+    if(root && MAIN_IS_WINDOW(root)) {
+        auto* win = MAIN_WINDOW(root);
+        if(main_window_get_webview_tab_view(win) == view) {
+            main_window_sync_extension_side_panel(win);
+            header_bar_sync_extension_actions(main_window_get_header_bar(win));
+        }
+    }
     OrionWebviewTabContent* content = orion_webview_tab_view_get_current_tab_content(view);
     if (content) {
         bool edit_text_on_page = orion_webview_tab_content_get_edit_text_on_page(content);
-        GtkRoot* root = gtk_widget_get_root(GTK_WIDGET(view));
         if (root && MAIN_IS_WINDOW(root)) {
             MainWindow* win = MAIN_WINDOW(root);
             // Reflect the edit_text_on_page state in the action map so that main menu Tools -> Edit Text on Page

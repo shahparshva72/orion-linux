@@ -20,6 +20,7 @@
     "alarms",
     "tabs",
     "notifications",
+    "proxy",
     "declarativeNetRequest",
     "https://example.com/*",
     "http://example.com/*"

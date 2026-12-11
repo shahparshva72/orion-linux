@@ -1,3 +1,0 @@
-service BrowserAction [global=browser.browserAction] {
-    listener onClicked ();
-}

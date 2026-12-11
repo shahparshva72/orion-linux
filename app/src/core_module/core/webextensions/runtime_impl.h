@@ -5,12 +5,14 @@
 #include <core/webextensions/runtime.h>
 #include <core/webextensions/extension.h>
 #include <core/webextensions/private/action_v2.h>
+#include <core/webextensions/private/side_panel.h>
 #include <core/webextensions/private/notifications.h>
 #include <core/webextensions/private/context_menus_v2.h>
 #include <core/webextensions/private/alarms.h>
 #include <core/webextensions/private/extension_api.h>
 #include <core/webextensions/private/declarative_net_request.h>
 #include <core/webextensions/private/permissions.h>
+#include <core/webextensions/private/proxy.h>
 #include <core/webextensions/private/runtime.h>
 #include <core/webextensions/private/tabs_v2.h>
 #include <core/webextensions/private/webrequest_v2.h>
@@ -93,8 +95,8 @@ private:
 class WebExtensionsRuntimeImpl :
     public WebExtensionsRuntime,
     public Implements<
-        AlarmsImpl, ActionV2Impl, NotificationsImpl, ContextMenusV2Impl, RuntimeImpl, PermissionsImpl, ExtensionImpl,
-        DeclarativeNetRequestImpl, WebRequestV2Impl, WebNavigationV2Impl, TabsV2Impl,
+        AlarmsImpl, ActionV2Impl, SidePanelImpl, NotificationsImpl, ContextMenusV2Impl, RuntimeImpl, PermissionsImpl, ExtensionImpl,
+        DeclarativeNetRequestImpl, WebRequestV2Impl, WebNavigationV2Impl, TabsV2Impl, ProxySettingsImpl,
         StorageV2Impl, StorageAreaLocalV2Impl, StorageAreaSyncV2Impl,
         StorageAreaManagedV2Impl, StorageAreaSessionV2Impl,
         I18nImpl, WindowsImpl, ScriptingV2Impl,
@@ -122,6 +124,9 @@ public:
         orion::ExtensionId extension_id,
         WebExtensionDocumentKind kind) const override;
     void configure_web_view(orion::bridge::WebViewBridge& web_view) override;
+    void click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id) override;
+    bool open_side_panel_on_action_click(
+        const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id) override;
 protected:
     async_task<void> on_extensions_change(orion::ExtensionsChange extension_change);
     async_task<std::shared_ptr<WebExtension>> add_extension(const orion::ExtensionDto& extension);

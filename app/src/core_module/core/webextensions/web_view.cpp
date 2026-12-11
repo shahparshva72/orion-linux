@@ -294,6 +294,12 @@ WebViewFactoryBridge::cleanup()
     m_state.reset();
 }
 
+bool
+WebViewFactoryBridge::apply_network_proxy_settings(const NetworkProxySettings& settings)
+{
+    return m_host && m_host->apply_network_proxy_settings(settings);
+}
+
 void
 WebViewFactoryBridge::initialize()
 {

@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <map>
+#include <random>
 
 using namespace orion;
 
@@ -28,6 +30,7 @@ struct NativeCallMessage {
     std::string function;
     std::string arguments;
     int promise = 0;
+    std::optional<std::string> proxy_settings_token;
 };
 
 struct NativeEventMessage {
@@ -168,6 +171,8 @@ content_script_bridge_configuration(
 
 } // namespace
 
+using ProxySettingsTokens = std::map<std::string, std::string>;
+
 class NativeBridgeContext {
 public:
     NativeBridgeContext(
@@ -176,7 +181,8 @@ public:
         std::weak_ptr<orion::bridge::ProfileWorld> profile_world,
         std::string script_world = {},
         std::optional<orion::ExtensionId> extension_id = std::nullopt,
-        v2::SecurityProfile security_profile = v2::SecurityProfile::ExtensionPage);
+        v2::SecurityProfile security_profile = v2::SecurityProfile::ExtensionPage,
+        std::shared_ptr<const ProxySettingsTokens> proxy_settings_tokens = {});
 public:
 
     void on_native_call(const std::string& message_json);
@@ -197,6 +203,7 @@ private:
     std::string m_script_world;
     std::optional<orion::ExtensionId> m_extension_id;
     v2::SecurityProfile m_security_profile;
+    std::shared_ptr<const ProxySettingsTokens> m_proxy_settings_tokens;
 };
 
 NativeBridgeContext::NativeBridgeContext(
@@ -205,13 +212,15 @@ NativeBridgeContext::NativeBridgeContext(
     std::weak_ptr<orion::bridge::ProfileWorld> profile_world,
     std::string script_world,
     std::optional<orion::ExtensionId> extension_id,
-    v2::SecurityProfile security_profile)
+    v2::SecurityProfile security_profile,
+    std::shared_ptr<const ProxySettingsTokens> proxy_settings_tokens)
     : m_web_view_bridge(web_view_bridge.weak_from_this())
     , m_extensions(extensions)
     , m_profile_world(profile_world)
     , m_script_world(std::move(script_world))
     , m_extension_id(std::move(extension_id))
     , m_security_profile(security_profile)
+    , m_proxy_settings_tokens(std::move(proxy_settings_tokens))
 {
 }
 
@@ -248,6 +257,12 @@ NativeBridgeContext::on_native_call(const std::string& message_json)
     const auto& payload = parsed.value();
     const int promise = payload.promise;
     const std::string clazz = payload.clazz.get();
+    if(clazz == "ChromeProxySettings" || clazz == "FirefoxProxySettings") {
+        if(!m_proxy_settings_tokens || !payload.proxy_settings_token) return;
+        const auto token = m_proxy_settings_tokens->find(extension_id->value);
+        if(token == m_proxy_settings_tokens->end() || token->second != *payload.proxy_settings_token)
+            return;
+    }
     const std::string function = payload.function;
     const std::string arguments_json = payload.arguments;
 #if _DEBUG
@@ -497,6 +512,7 @@ WebExtensionsRuntimeImpl::add_extension(const ExtensionDto& extension)
         : nullptr;
     if(!runtime) co_return nullptr;
     auto ext = make_extension(extension.id, resources, api->debug_mode());
+    static_cast<ProxySettingsImpl*>(runtime)->clear_extension(extension.id.value);
     runtime->m_extensions[extension.id] = ext;
     co_return ext;
 }
@@ -505,7 +521,9 @@ bool
 WebExtensionsRuntimeImpl::remove_extension(const ExtensionId& extension_id)
 {
     if(m_extensions.erase(extension_id)) {
+        refresh_side_panels(extension_id);
         static_cast<ContextMenusV2Impl*>(this)->clear_extension(extension_id.value);
+        static_cast<ProxySettingsImpl*>(this)->clear_extension(extension_id.value);
         log_debug("WebExtensionsRuntime> Removed extension {%s}", extension_id.value.c_str());
         return true;
     }
@@ -622,7 +640,13 @@ WebExtensionsRuntimeImpl::reload_extension(const ExtensionId& extension_id)
 void WebExtensionsRuntimeImpl::clear_extensions()
 {
     static_cast<ContextMenusV2Impl*>(this)->clear_all();
+    std::vector<orion::ExtensionId> extensions;
+    for(const auto& [extension_id, extension] : m_extensions) {
+        extensions.push_back(extension_id);
+        static_cast<ProxySettingsImpl*>(this)->clear_extension(extension_id.value);
+    }
     m_extensions.clear();
+    for(const auto& id : extensions) refresh_side_panels(id);
 }
 
 ProfileId
@@ -699,6 +723,70 @@ WebExtensionsRuntimeImpl::script_source_for_extension(
 }
 
 void
+WebExtensionsRuntimeImpl::click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id)
+{
+    ActionV2Impl::click_action(extension_id, tab_id);
+}
+
+std::optional<SidePanelPresentation>
+WebExtensionsRuntime::side_panel(orion::WindowId window_id) const
+{
+    const auto panel = m_side_panels.find(window_id);
+    return panel == m_side_panels.end() ? std::nullopt : std::optional(panel->second);
+}
+
+void
+WebExtensionsRuntime::show_side_panel(orion::WindowId window_id, SidePanelPresentation panel)
+{
+    if(side_panel(window_id) == panel) return;
+    m_side_panels.insert_or_assign(window_id, panel);
+    on_side_panel_update(window_id, panel.extension_id, panel.tab_id, panel.uri);
+}
+
+void
+WebExtensionsRuntime::dismiss_side_panel(orion::WindowId window_id)
+{
+    auto panel = m_side_panels.extract(window_id);
+    if(!panel.empty()) {
+        on_side_panel_update(window_id, panel.mapped().extension_id, panel.mapped().tab_id, std::nullopt);
+    }
+}
+
+void
+WebExtensionsRuntime::refresh_side_panels(const orion::ExtensionId& extension_id)
+{
+    const auto extension = extension_for_id(extension_id);
+    for(auto it = m_side_panels.begin(); it != m_side_panels.end();) {
+        const auto [window_id, panel] = *it++;
+        if(panel.extension_id != extension_id) continue;
+        const auto tab_id = panel.tab_id ? std::optional<int>(panel.tab_id->value) : std::nullopt;
+        const auto uri = extension ? extension->side_panel_uri(tab_id) : std::nullopt;
+        if(!uri) dismiss_side_panel(window_id);
+        else if(*uri != panel.uri) show_side_panel(window_id, {extension_id, panel.tab_id, *uri});
+        else on_side_panel_update(window_id, extension_id, panel.tab_id, panel.uri);
+    }
+}
+
+bool
+WebExtensionsRuntimeImpl::open_side_panel_on_action_click(
+    const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id)
+{
+    auto extension = extension_for_id(extension_id);
+    if(!extension || !extension->open_side_panel_on_action_click) return false;
+    const auto uri = extension->side_panel_uri(tab_id.value);
+    if(!uri) return false;
+    const auto tab = extension->has_side_panel_override(tab_id.value)
+        ? std::optional{tab_id} : std::nullopt;
+    const auto panel = side_panel(window_id);
+    if(panel && panel->extension_id == extension_id && panel->tab_id == tab) {
+        dismiss_side_panel(window_id);
+    } else {
+        show_side_panel(window_id, {extension_id, tab, *uri});
+    }
+    return true;
+}
+
+void
 WebExtensionsRuntimeImpl::configure_web_view(
     orion::bridge::WebViewBridge& web_view_bridge)
 {
@@ -715,7 +803,8 @@ WebExtensionsRuntimeImpl::configure_web_view(
             WebExtension* extension,
             v2::SecurityProfile security_profile,
             const std::vector<std::string>& allow_list,
-            const std::vector<std::string>& block_list)
+            const std::vector<std::string>& block_list,
+            const std::string& proxy_settings_token)
     {
         auto world = profile_world.lock();
         auto* runtime = world
@@ -731,6 +820,12 @@ WebExtensionsRuntimeImpl::configure_web_view(
             allow_list, block_list,
             content_script_bridge_configuration(
                 native_call_handler, native_event_handler));
+        web_view_bridge.web_view_add_script(
+            allow_list, block_list,
+            "window.__webextensions_proxy_settings_token__="
+                + rfl::json::write(proxy_settings_token) + ";", {},
+            WebViewScriptInjectionTime::document_start,
+            WebViewScriptFrames::top_frame);
         for(const auto& script :
             runtime->script_source_for_extension(extension, security_profile)) {
             web_view_bridge.web_view_add_script(
@@ -750,7 +845,10 @@ WebExtensionsRuntimeImpl::configure_web_view(
     std::vector<std::string> popup_matches;
     std::vector<std::string> sidebar_matches;
     std::vector<std::string> background_matches;
+    std::vector<std::string> side_panel_matches;
     std::vector<ContentScriptRegistration> content_script_bridges;
+    auto proxy_settings_tokens = std::make_shared<ProxySettingsTokens>();
+    std::random_device random;
     for(const auto& weakref : m_extension_list.value_or(WebExtensionList())) {
         auto extension = weakref.lock();
         if(!extension) {
@@ -762,6 +860,10 @@ WebExtensionsRuntimeImpl::configure_web_view(
                 + extension->extension_id().value + "/*"
         };
         extension_page_matches.push_back(extension_matches.front());
+        const auto permissions = extension->permissions();
+        if(std::ranges::find(permissions, "sidePanel") != permissions.end()) {
+            side_panel_matches.push_back(extension_matches.front());
+        }
 
         std::vector<std::string> extension_background_matches;
         append_document_match(
@@ -773,12 +875,15 @@ WebExtensionsRuntimeImpl::configure_web_view(
         append_document_match(popup_matches, extension->default_popup_uri());
         append_document_match(sidebar_matches, extension->default_sidebar_uri());
 
+        auto& proxy_settings_token = (*proxy_settings_tokens)[extension->extension_id().value];
+        for(int i = 0; i < 8; ++i)
+            proxy_settings_token += std::to_string(random()) + ".";
         add_profile_scripts(
             extension.get(), v2::SecurityProfile::ExtensionPage,
-            extension_matches, extension_background_matches);
+            extension_matches, extension_background_matches, proxy_settings_token);
         add_profile_scripts(
             extension.get(), v2::SecurityProfile::BackgroundScript,
-            extension_background_matches, {});
+            extension_background_matches, {}, proxy_settings_token);
 
         const auto content_scripts = extension->content_scripts();
         const std::string isolated_world =
@@ -935,13 +1040,13 @@ WebExtensionsRuntimeImpl::configure_web_view(
     };
     const auto register_profile_bridge =
         [profile_world, &web_view_bridge, &extensions,
-            destroy_data, on_native_call, on_native_event](
+            destroy_data, on_native_call, on_native_event, proxy_settings_tokens](
             v2::SecurityProfile security_profile)
     {
         auto context = std::make_shared<NativeBridgeContext>(
             web_view_bridge, extensions, profile_world,
             std::string(), std::nullopt,
-            security_profile);
+            security_profile, proxy_settings_tokens);
         const std::string call_handler =
             profile_handler_name("nativeCallBridge", security_profile);
         const std::string event_handler =
@@ -963,6 +1068,7 @@ WebExtensionsRuntimeImpl::configure_web_view(
     };
     register_profile_bridge(v2::SecurityProfile::ExtensionPage);
     register_profile_bridge(v2::SecurityProfile::BackgroundScript);
+    watch_page_activation(web_view_bridge, side_panel_matches);
 
     for(const auto& bridge : content_script_bridges) {
         auto content_context = std::make_shared<NativeBridgeContext>(
