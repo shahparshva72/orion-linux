@@ -18,13 +18,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Corpus links (built from the catalog's groups, excluding the built-in one).
     const linksEl = document.getElementById("corpus-links");
     const catalog = await loadCatalog();
-    const groups = new Map(); // group -> {count, matches}
+    const groups = new Map(); // group -> {count, total, matches}
     for (const s of catalog) {
         if (s.type === "builtin") continue;
-        const g = groups.get(s.group) || { count: 0, matches: false };
-        g.count++;
+        const g = groups.get(s.group) || { count: 0, total: 0, matches: false };
+        g.total++;
         if (s.flavors.includes(env.flavor)) g.matches = true;
         groups.set(s.group, g);
+    }
+    for (const [group, info] of groups) {
+        info.count = filterCorpusSuites(catalog, {
+            group,
+            manifestVersion: env.manifestVersion,
+            includeNativeCoop: false,
+        }).length;
     }
     const ordered = [...groups.entries()].sort((a, b) =>
         (b[1].matches - a[1].matches) || a[0].localeCompare(b[0]));

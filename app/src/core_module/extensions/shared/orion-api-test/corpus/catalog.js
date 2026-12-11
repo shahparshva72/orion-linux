@@ -1,3 +1,4 @@
+(() => {
 "use strict";
 
 // Suite catalog. A small STATIC list holds the hand-authored/curated suites
@@ -7,10 +8,10 @@
 // both call it.
 //
 // Suite entry fields: id, title, group, type ("builtin" | "chrometest"),
-// flavors (["chrome"]/["firefox"]/both), minMv/maxMv (upstream manifest version,
-// informational), scripts (extension-relative, loaded in order after the
-// polyfill), and optional nativeCoop (needs a test server or native message
-// peer — expected to fail here).
+// flavors (["chrome"]/["firefox"]/both), minMv/maxMv (upstream manifest version),
+// scripts (extension-relative, loaded in order), optional module (true for ES
+// module scripts), and optional nativeCoop (needs a test server, _test_resources,
+// or native message peer — skipped in default aggregate runs).
 
 const STATIC_CATALOG = [
     {
@@ -44,6 +45,25 @@ async function loadCatalog() {
     return STATIC_CATALOG.concat(imported);
 }
 
+function filterCorpusSuites(catalog, opts) {
+    const {
+        group = null,
+        manifestVersion = null,
+        includeNativeCoop = false,
+    } = opts || {};
+    return catalog.filter((s) => {
+        if (group != null && s.group !== group) return false;
+        if (!includeNativeCoop && s.nativeCoop) return false;
+        if (manifestVersion != null) {
+            if (s.minMv != null && manifestVersion < s.minMv) return false;
+            if (s.maxMv != null && manifestVersion > s.maxMv) return false;
+        }
+        return true;
+    });
+}
+
 if (typeof window !== "undefined") {
     window.loadCatalog = loadCatalog;
+    window.filterCorpusSuites = filterCorpusSuites;
 }
+})();

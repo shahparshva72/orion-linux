@@ -1,17 +1,23 @@
+(() => {
 "use strict";
 
 // Runs a single suite selected by ?suite=<id> and renders its results.
 //   - builtin   : loads TestRunner + tests/*.js, awaits TestRunner.run()
-//   - chrometest: loads chrome_test_shim.js + the suite's scripts (which call
-//                 chrome.test/browser.test.runTests or notifyPass), awaits the
-//                 shim's session promise
+//   - chrometest: uses the natively injected TestHarness (test_extern.js) and
+//                 loads the suite's scripts (classic or ES module), awaiting
+//                 the harness's session promise
 //
+// Wrapped in an IIFE so helper names (notably loadScript) never collide with
+// top-level declarations in corpus scripts (e.g. `let loadScript = ...`).
 // Scripts are injected sequentially (same-origin extension resources, allowed
 // under the MV3 script-src 'self' CSP; no inline/eval).
 
-function loadScript(src) {
+const SUITE_IDLE_TIMEOUT_MS = 12000;
+
+function loadScript(src, { module = false } = {}) {
     return new Promise((resolve, reject) => {
         const el = document.createElement("script");
+        if (module) el.type = "module";
         el.src = src;
         el.onload = () => resolve();
         el.onerror = () => reject(new Error(`failed to load ${src}`));
@@ -19,8 +25,24 @@ function loadScript(src) {
     });
 }
 
-function timeout(ms) {
-    return new Promise((resolve) => setTimeout(() => resolve("__timeout__"), ms));
+// Idle watchdog: resolves to "__timeout__" if no result arrives for `ms`.
+// Strictly above test_extern.js's 8s per-test watchdog and strictly below
+// aggregate.js's 20s iframe watchdog so multi-test suites aren't cut short and
+// hung suites report cleanly from inside the runner.
+function createIdleTimeout(ms) {
+    let timer = null;
+    let resolveTimeout;
+    const promise = new Promise((resolve) => { resolveTimeout = resolve; });
+    function arm() {
+        clearTimeout(timer);
+        timer = setTimeout(() => resolveTimeout("__timeout__"), ms);
+    }
+    function cancel() {
+        clearTimeout(timer);
+        timer = null;
+    }
+    arm();
+    return { promise, arm, cancel };
 }
 
 // When embedded in the aggregate page (?embed=1, inside a hidden iframe),
@@ -66,7 +88,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (entryParam) {
         try { entry = JSON.parse(entryParam); } catch (e) { entry = null; }
     }
-    if (!entry) {
+    if (!entry && typeof loadCatalog === "function") {
         const catalog = await loadCatalog();
         entry = catalog.find((s) => s.id === id);
     }
@@ -98,7 +120,11 @@ document.addEventListener("DOMContentLoaded", async () => {
             throw new Error("TestHarness not found — native bridge (test_extern.js) did not inject");
         }
         window.TestHarness.setSuite(entry.title);
-        if (EMBEDDED) window.TestHarness.onResult = postProgress;
+        const idle = createIdleTimeout(SUITE_IDLE_TIMEOUT_MS);
+        window.TestHarness.onResult = (r) => {
+            idle.arm();
+            if (EMBEDDED) postProgress(r);
+        };
 
         // Capture a top-level throw from a corpus script so it becomes a
         // failing result instead of an unresolved session.
@@ -115,11 +141,22 @@ document.addEventListener("DOMContentLoaded", async () => {
             }
         });
 
-        for (const s of entry.scripts) await loadScript(s);
+        try {
+            const isModule = !!entry.module;
+            for (const s of entry.scripts) await loadScript(s, { module: isModule });
+            // Corpus scripts loaded dynamically after initial DOMContentLoaded
+            // may still register DOMContentLoaded listeners; re-dispatch once
+            // (our own listener is registered with { once: true }).
+            document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
 
-        const outcome = await Promise.race([window.TestHarness.session, timeout(20000)]);
-        if (outcome === "__timeout__") {
-            window.TestHarness.recordUncaught("suite timed out after 20s (a test never called succeed/notifyPass)");
+            const outcome = await Promise.race([window.TestHarness.session, idle.promise]);
+            if (outcome === "__timeout__") {
+                window.TestHarness.recordUncaught(
+                    `suite timed out after ${SUITE_IDLE_TIMEOUT_MS / 1000}s of inactivity (a test never called succeed/notifyPass)`
+                );
+            }
+        } finally {
+            idle.cancel();
         }
         if (!EMBEDDED) renderResults(window.TestHarness.results, tbody, summary, optsFor);
         postDone(); // rows already streamed via onResult
@@ -127,4 +164,5 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (summary) { summary.className = "fail"; summary.textContent = `Runner error: ${(err && err.message) || err}`; }
         reportEmbedded(entry.id, [{ suite: entry.title, name: "(suite)", pass: false, error: String((err && err.message) || err), ms: 0 }]);
     }
-});
+}, { once: true });
+})();
