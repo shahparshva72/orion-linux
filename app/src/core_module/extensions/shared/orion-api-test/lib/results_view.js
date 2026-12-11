@@ -1,3 +1,4 @@
+(() => {
 "use strict";
 
 // Rendering for results of shape {suite, name, pass, error, ms, stack}.
@@ -154,3 +155,4 @@ if (typeof window !== "undefined") {
     window.setSummary = setSummary;
     window.renderResults = renderResults;
 }
+})();

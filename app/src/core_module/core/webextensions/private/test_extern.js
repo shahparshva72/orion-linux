@@ -118,12 +118,16 @@
         };
 
         test.succeed = (msg) => {
-            settle(current, true, null);
+            if (current && !current.done) settle(current, true, null);
+            else if (!inRunTests) pushResult({ suite: suiteName, name: "(script)", pass: true, error: "", ms: 0 });
+            if (!inRunTests) finishSession();
             nativeNotifyPass(msg);
         };
 
         test.fail = (msg) => {
-            settle(current, false, msg || "fail()");
+            if (current && !current.done) settle(current, false, msg || "fail()");
+            else if (!inRunTests) pushResult({ suite: suiteName, name: "(script)", pass: false, error: msg || "fail()", ms: 0 });
+            if (!inRunTests) finishSession();
             nativeNotifyFail(msg || "fail()");
         };
 
