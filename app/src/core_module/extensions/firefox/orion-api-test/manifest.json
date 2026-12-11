@@ -19,7 +19,8 @@
     "storage",
     "alarms",
     "tabs",
-    "notifications"
+    "notifications",
+    "proxy"
   ],
   "browser_specific_settings": {
     "gecko": {

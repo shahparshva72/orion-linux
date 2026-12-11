@@ -255,6 +255,17 @@ protected:
     TabHost() = default;
 };
 
+struct NetworkProxySettings {
+    enum class Mode { System, Direct, Fixed };
+    Mode mode = Mode::System;
+    std::string default_proxy;
+    bool single_proxy = false;
+    std::map<std::string, std::string> scheme_proxies;
+    std::vector<std::string> bypass_hosts;
+
+    bool operator==(const NetworkProxySettings&) const = default;
+};
+
 // Application-owned native factory contract. Attachment does not start work.
 class WebViewFactoryHost {
 public:
@@ -272,6 +283,7 @@ private:
         WebExtensions::WebExtensionSchemeRequestHandler handler) = 0;
     virtual void update_background_pages(
         const WebExtensions::WebExtensionBackgroundPagesChange& change) = 0;
+    virtual bool apply_network_proxy_settings(const NetworkProxySettings&) { return false; }
     friend class WebViewFactoryBridge;
 };
 
@@ -291,6 +303,7 @@ public:
     void register_schemes() const;
     std::weak_ptr<WebViewBridge> create_web_view_bridge();
     void configure_web_view(WebViewBridge& web_view);
+    bool apply_network_proxy_settings(const NetworkProxySettings& settings);
     std::optional<std::string> document_uri(
         ExtensionId extension_id,
         WebExtensions::WebExtensionDocumentKind kind) const;

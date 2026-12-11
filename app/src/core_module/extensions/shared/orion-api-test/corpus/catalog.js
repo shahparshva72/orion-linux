@@ -30,6 +30,7 @@ const STATIC_CATALOG = [
             "tests/alarms.js",
             "tests/notifications.js",
             "tests/errors.js",
+            "tests/proxy.js",
         ],
     },
 ];
