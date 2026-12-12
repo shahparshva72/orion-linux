@@ -52,6 +52,9 @@ public:
         WebExtensionDocumentKind kind) const = 0;
 
     virtual void configure_web_view(orion::bridge::WebViewBridge& web_view) = 0;
+    virtual void update_content_scripts(
+        orion::bridge::WebViewBridge& web_view, const WebExtensionList& added,
+        const std::vector<orion::ExtensionId>& removed) = 0;
     virtual void click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id) = 0;
     virtual bool open_side_panel_on_action_click(
         const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id) = 0;

@@ -14,6 +14,11 @@
     ],
     "persistent": true
   },
+  "content_scripts": [{
+    "matches": ["http://localhost/orion-api-test/*"],
+    "exclude_matches": ["http://localhost/orion-api-test/excluded*"],
+    "js": ["tests/content_messaging.js"]
+  }],
   "permissions": [
     "debug",
     "storage",

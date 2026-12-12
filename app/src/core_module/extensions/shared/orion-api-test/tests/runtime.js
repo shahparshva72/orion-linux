@@ -48,6 +48,32 @@ TestRunner.suite("runtime", (test) => {
         assertEqual(api.runtime.id, location.host, "runtime.id vs location.host");
     });
 
+    test("chrome.runtime.sendMessage with a string and callback", async () => {
+        const reply = await new Promise((resolve, reject) => {
+            chrome.runtime.sendMessage("ping", (response) => {
+                const error = chrome.runtime.lastError;
+                if (error) reject(new Error(error.message));
+                else resolve(response);
+            });
+        });
+        assertEqual(reply.type, "pong");
+    });
+
+    test("sendMessage with an explicit extension ID and string payload", async () => {
+        const reply = await call(api.runtime, "sendMessage", api.runtime.id, "ping");
+        assertEqual(reply.type, "pong");
+    });
+
+    test("tabs.sendMessage rejects a missing receiver", async () => {
+        try {
+            await call(api.tabs, "sendMessage", 2147483647, { type: "ping" });
+        } catch (error) {
+            assert(error.message.includes("Receiving end does not exist"), error.message);
+            return;
+        }
+        throw new Error("A message for a missing tab should fail");
+    });
+
     test("sendMessage to background (ping/pong)", async () => {
         try {
             const response = await call(api.runtime, "sendMessage", { type: "ping" });

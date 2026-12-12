@@ -145,6 +145,8 @@ dictionary MessageSender {
 
 [AdditionalProperties=false]
 dictionary RuntimeInternalMessageSender {
+    optional tabs.Tab tab;
+    optional integer frameId;
     optional string socket;
     optional string requestId;
     optional string name;
@@ -440,6 +442,7 @@ interface Runtime {
     [Internal]
     function Promise<any> __sendMessageLocal(
         any message,
+        boolean topFrame,
         optional SendMessageOptions options
     );
 

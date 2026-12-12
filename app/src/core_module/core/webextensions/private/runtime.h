@@ -15,7 +15,7 @@ class RuntimeImpl : public v2::Runtime {
 public:
     static std::string script_source_for_extension(WebExtension* extension);
     void set_profile_world(std::weak_ptr<orion::bridge::ProfileWorld> profile_world);
-    void __sendMessageLocal(v2::Promise<rfl::Generic> promise, const rfl::Generic& message, const v2::SendMessageOptions* options) override;
+    void __sendMessageLocal(v2::Promise<rfl::Generic> promise, const rfl::Generic& message, const bool& top_frame, const v2::SendMessageOptions* options) override;
     void __sendMessageExternal(v2::Promise<rfl::Generic> promise, const std::string& extension_id, const rfl::Generic& message, const v2::SendMessageOptions* options) override;
     void __sendMessageResponse(v2::Promise<void> promise, const std::string& request_id, const bool& responded, const rfl::Generic* response, const std::string* error) override;
     void __sendNativeMessage(v2::Promise<rfl::Generic> promise, const std::string& application, const rfl::Generic& message) override;
@@ -28,6 +28,11 @@ public:
     void __portPostMessage(v2::Promise<void> promise, const std::string& socket, const rfl::Generic& message) override;
     void setUninstallURL(v2::Promise<void> promise, const std::string* url) override;
     void reload(v2::Promise<void> promise) override;
+
+protected:
+    void dispatch_message(
+        v2::Promise<rfl::Generic> promise, const std::string& target,
+        const rfl::Generic& message, std::optional<int> tab_id, bool top_frame);
 
 private:
     detached_task reload_extension(

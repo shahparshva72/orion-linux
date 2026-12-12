@@ -124,6 +124,12 @@ public:
         orion::ExtensionId extension_id,
         WebExtensionDocumentKind kind) const override;
     void configure_web_view(orion::bridge::WebViewBridge& web_view) override;
+    void sendMessage(
+        v2::Promise<rfl::Generic> promise, const int& tab_id,
+        const rfl::Generic& message, const v2::TabsSendMessageOptions* options) override;
+    void update_content_scripts(
+        orion::bridge::WebViewBridge& web_view, const WebExtensionList& added,
+        const std::vector<orion::ExtensionId>& removed) override;
     void click_action(const orion::ExtensionId& extension_id, orion::TabId tab_id) override;
     bool open_side_panel_on_action_click(
         const orion::ExtensionId& extension_id, orion::WindowId window_id, orion::TabId tab_id) override;

@@ -84,7 +84,10 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
 
     function publicSender(sender) {
         if(!sender) return undefined;
-        return {id: sender.id, url: sender.url, origin: sender.origin};
+        const result = {id: sender.id, url: sender.url, origin: sender.origin};
+        if(sender.tab) result.tab = sender.tab;
+        if(sender.frameId != null) result.frameId = sender.frameId;
+        return result;
     }
 
     function wrapPortListener(port, target, disconnect, afterDispatch = undefined) {
@@ -225,6 +228,19 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
 
     function wrapMessageEvent(context, target) {
         const entries = [];
+        // Native notifications run in the main frame. A child frame's listener
+        // ID can refer to a different callback there.
+        const canReceive = window === window.top;
+        // Retire listeners with their document, including on navigations to
+        // excluded pages, and restore them on back/forward cache hits.
+        window.addEventListener("pagehide", () => {
+            for(const {wrapped} of entries) target.removeListener(wrapped);
+        });
+        window.addEventListener("pageshow", (event) => {
+            if(canReceive && event.persisted) {
+                for(const {wrapped} of entries) target.addListener(wrapped);
+            }
+        });
         return {
             addListener(callback) {
                 if(entries.some((entry) => entry.callback === callback)) return;
@@ -258,7 +274,7 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
                     }
                 };
                 entries.push({callback, wrapped});
-                target.addListener(wrapped);
+                if(canReceive) target.addListener(wrapped);
             },
             removeListener(callback) {
                 const index = entries.findIndex((entry) => entry.callback === callback);
@@ -321,9 +337,10 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
     };
 
     implementations["Runtime.sendMessage"] = (context) => {
-        if(context.args.extensionId === undefined) {
+        if(!context.args.extensionId || context.args.extensionId === implementations["Runtime.id"]()) {
             return context.invokeNative("__sendMessageLocal", {
                 message: context.args.message,
+                topFrame: window === window.top,
                 options: context.args.options || {}
             });
         }
@@ -372,10 +389,9 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
 void
 RuntimeImpl::__sendMessageLocal(
     v2::Promise<rfl::Generic> promise, const rfl::Generic& message,
-    const v2::SendMessageOptions* options)
+    const bool& top_frame, const v2::SendMessageOptions*)
 {
-    const std::string extension_id = promise.extension_id();
-    __sendMessageExternal(promise, extension_id, message, options);
+    dispatch_message(promise, promise.extension_id(), message, std::nullopt, top_frame);
 }
 
 void
@@ -383,8 +399,16 @@ RuntimeImpl::__sendMessageExternal(
     v2::Promise<rfl::Generic> promise, const std::string& extension_id,
     const rfl::Generic& message, const v2::SendMessageOptions*)
 {
+    dispatch_message(promise, extension_id.empty() ? promise.extension_id() : extension_id,
+        message, std::nullopt, false);
+}
+
+void
+RuntimeImpl::dispatch_message(
+    v2::Promise<rfl::Generic> promise, const std::string& target,
+    const rfl::Generic& message, std::optional<int> tab_id, bool top_frame)
+{
     const std::string source_extension_id = promise.extension_id();
-    const std::string target = extension_id.empty() ? source_extension_id : extension_id;
     if(!has_extension(target)) {
         promise.reject("No extension with id " + target);
         return;
@@ -396,21 +420,36 @@ RuntimeImpl::__sendMessageExternal(
         return;
     }
     v2::RuntimeInternalMessageSenderStorage sender = sender_for(source_extension_id, *webview);
+    if(source_extension_id == target && promise.security_profile() == v2::SecurityProfile::ContentScript) {
+        if(auto source_tab = webview->web_view_tab_id()) {
+            rfl::Generic::Object tab;
+            tab["id"] = *source_tab;
+            if(auto window_id = webview->web_view_window_id()) tab["windowId"] = *window_id;
+            if(sender.url) tab["url"] = *sender.url;
+            tab["active"] = webview->web_view_active_tab_id() == source_tab;
+            sender.tab = rfl::Generic(std::move(tab));
+            if(top_frame) sender.frameId = 0;
+        }
+    }
     sender.requestId = source_extension_id + ":" + std::to_string(m_next_request_id++);
-    auto is_not_source_context = [source = webview, source_world = promise.script_world()](
-                                     auto& candidate, const auto& registration) {
+    auto recipient = [source = webview, source_world = promise.script_world(), tab_id](
+                         auto& candidate, const auto& registration) {
+        const bool content = registration.security_profile == v2::SecurityProfile::ContentScript;
+        if(tab_id) return content && candidate.web_view_tab_id() == tab_id;
+        if(content) return false;
         return &candidate != source.get() || registration.script_world != source_world;
     };
     auto& listeners = target == source_extension_id ? __onMessage : __onMessageExternal;
-    const size_t listener_count = listeners.count_extension_if(target, is_not_source_context);
+    const size_t listener_count = listeners.count_extension_if(target, recipient);
     if(listener_count == 0) {
-        promise.resolve();
+        if(tab_id) promise.reject("Could not establish connection. Receiving end does not exist.");
+        else promise.resolve();
         return;
     }
 
     m_pending_messages.emplace(sender.requestId.value(), PendingMessage {promise, listener_count, target});
     const v2::RuntimeInternalMessageSender sender_view = v2::from_storage(sender);
-    listeners.notify_extension_if(target, is_not_source_context, message, sender_view);
+    listeners.notify_extension_if(target, recipient, message, sender_view);
 }
 
 void
