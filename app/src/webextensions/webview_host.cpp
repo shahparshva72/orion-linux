@@ -5,6 +5,8 @@
 #include <common/src/coalesce.h>
 #include <common/src/memory.h>
 
+#include <algorithm>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -37,6 +39,13 @@ message_handler_callback(WebKitUserContentManager* self, JSCValue* value, Script
 }
 
 class GtkWebViewHost final : public bridge::WebViewHost {
+    using UserScript = UNIQUE_PTR(WebKitUserScript, webkit_user_script_unref);
+    struct MessageHandler {
+        std::string name;
+        std::string world;
+        gulong signal_id;
+    };
+
 public:
     GtkWebViewHost(
         bridge::WebViewBridge& bridge,
@@ -44,6 +53,8 @@ public:
         : m_attachment(bridge.attach(*this))
         , m_bridge(bridge.weak_from_this())
         , m_web_view(webview)
+        , m_manager(WEBKIT_USER_CONTENT_MANAGER(g_object_ref(
+            webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(webview)))))
     {
     }
 
@@ -54,9 +65,8 @@ public:
 
     ~GtkWebViewHost() override
     {
-        for(const auto& [manager, signal_handler] : m_signal_handlers) {
-            g_signal_handler_disconnect(manager, signal_handler);
-            g_object_unref(manager);
+        for(const auto& handler : m_signal_handlers) {
+            g_signal_handler_disconnect(m_manager.get(), handler.signal_id);
         }
     }
 
@@ -90,16 +100,13 @@ public:
         const std::vector<std::string>& matches,
         const std::vector<std::string>& exclude_matches, const std::string& script,
         const std::string& script_world, WebViewScriptInjectionTime injection_time,
-        WebViewScriptFrames injected_frames
+        WebViewScriptFrames injected_frames, const std::string& content_script_owner
     ) override
     {
-        OpaqueWebView* webview = m_web_view;
         if(matches.empty()) {
             // Empty matches restricts use to no access; use an explicit wildcard to inject everywhere.
             return;
         }
-        WebKitUserContentManager* user_content_manager =
-            webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(webview));
         std::vector<const char*> matches_ptrs;
         for(const auto& match : matches) {
             matches_ptrs.push_back(match.c_str());
@@ -119,7 +126,7 @@ public:
         const auto webkit_injection_time = injection_time == WebViewScriptInjectionTime::document_start
             ? WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
             : WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END;
-        UNIQUE_PTR(WebKitUserScript, webkit_user_script_unref) webextensions_bridge_script(
+        UserScript user_script(
             script_world.empty()
                 ? webkit_user_script_new(
                     script.c_str(), webkit_frames, webkit_injection_time,
@@ -127,7 +134,29 @@ public:
                 : webkit_user_script_new_for_world(
                     script.c_str(), webkit_frames, webkit_injection_time,
                     script_world.c_str(), matches_ptrs.data(), exclude_matches_data));
-        webkit_user_content_manager_add_script(user_content_manager, webextensions_bridge_script.get());
+        webkit_user_content_manager_add_script(m_manager.get(), user_script.get());
+        // MAIN-world scripts still belong to their extension's isolated world
+        // for removal. Leave browser scripts and other extensions untouched.
+        if(!content_script_owner.empty()) {
+            m_content_scripts[content_script_owner].push_back(std::move(user_script));
+        }
+    }
+
+    void web_view_remove_content_scripts(const std::string& owner) override
+    {
+        auto scripts = m_content_scripts.find(owner);
+        if(scripts == m_content_scripts.end()) return;
+        for(const auto& script : scripts->second) {
+            webkit_user_content_manager_remove_script(m_manager.get(), script.get());
+        }
+        m_content_scripts.erase(scripts);
+        std::erase_if(m_signal_handlers, [&](const MessageHandler& handler) {
+            if(handler.world != owner) return false;
+            webkit_user_content_manager_unregister_script_message_handler(
+                m_manager.get(), handler.name.c_str(), handler.world.c_str());
+            g_signal_handler_disconnect(m_manager.get(), handler.signal_id);
+            return true;
+        });
     }
 
     bool
@@ -139,8 +168,7 @@ public:
         const std::string& script_world
     ) override
     {
-        OpaqueWebView* webview = m_web_view;
-        WebKitUserContentManager* user_content_manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(webview));
+        WebKitUserContentManager* user_content_manager = m_manager.get();
         if(!webkit_user_content_manager_register_script_message_handler(
             user_content_manager, message_handler_name.c_str(),
             script_world.empty() ? nullptr : script_world.c_str())) {
@@ -162,9 +190,7 @@ public:
             ("script-message-received::" + message_handler_name).c_str(),
             G_CALLBACK(message_handler_callback), data, destroy_data,
             static_cast<GConnectFlags>(0));
-        m_signal_handlers.emplace_back(
-            WEBKIT_USER_CONTENT_MANAGER(g_object_ref(user_content_manager)),
-            signal_handler);
+        m_signal_handlers.push_back({message_handler_name, script_world, signal_handler});
         return true;
     }
 
@@ -225,7 +251,9 @@ private:
     bridge::HostAttachment m_attachment;
     std::weak_ptr<bridge::WebViewBridge> m_bridge;
     OpaqueWebView* m_web_view;
-    std::vector<std::pair<WebKitUserContentManager*, gulong>> m_signal_handlers;
+    UNIQUE_PTR(WebKitUserContentManager, g_object_unref) m_manager;
+    std::map<std::string, std::vector<UserScript>> m_content_scripts;
+    std::vector<MessageHandler> m_signal_handlers;
 };
 
 } // namespace

@@ -52,12 +52,12 @@ WebViewBridge::web_view_add_script(
     const std::vector<std::string>& exclude_matches,
     const std::string& script, const std::string& script_world,
     WebViewScriptInjectionTime injection_time,
-    WebViewScriptFrames frames) const
+    WebViewScriptFrames frames, const std::string& content_script_owner) const
 {
     if(m_host) {
         m_host->web_view_add_script(
             matches, exclude_matches, script, script_world,
-            injection_time, frames);
+            injection_time, frames, content_script_owner);
     }
 }
 

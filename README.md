@@ -242,8 +242,11 @@ only partially working in this release.
 
 The extension engine is early-stage. Per the in-tree status tracker:
 
-- `scripting` is a mock: no programmatic injection, and content scripts are
-  not applied. This blocks many popular extensions.
+- Manifest content scripts run on matching pages. Reload open tabs after
+  installing, enabling, or disabling an extension. Programmatic injection
+  through `scripting` is still unavailable.
+- `tabs.sendMessage` targets the top frame. Subframe and document-specific
+  delivery are unsupported.
 - `webRequest` is a mock: listeners do not receive or block requests.
 - `webNavigation` is a mock: no navigation events are emitted.
 - `storage.sync` and `storage.managed` have no backend.

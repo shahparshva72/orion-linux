@@ -786,17 +786,42 @@ WebExtensionsRuntimeImpl::open_side_panel_on_action_click(
     return true;
 }
 
+static void
+register_native_bridge(
+    orion::bridge::WebViewBridge& web_view_bridge,
+    const std::shared_ptr<NativeBridgeContext>& context,
+    const std::string& call_handler, const std::string& event_handler,
+    const std::string& script_world = {})
+{
+    auto destroy_data = [](void* context) {
+        delete static_cast<std::shared_ptr<NativeBridgeContext>*>(context);
+    };
+    auto on_native_call =
+        [](const std::string& message_json, void* context) {
+            static_cast<std::shared_ptr<NativeBridgeContext>*>(context)
+                ->get()->on_native_call(message_json);
+        };
+    auto on_native_event =
+        [](const std::string& message_json, void* context) {
+            static_cast<std::shared_ptr<NativeBridgeContext>*>(context)
+                ->get()->on_native_event(message_json);
+    };
+    if(!web_view_bridge.web_view_register_script_message_handler(
+        call_handler, on_native_call,
+        new std::shared_ptr<NativeBridgeContext>(context), destroy_data, script_world)) {
+        orion::log_debug("WebExtensions: failed to register %s", call_handler.c_str());
+    }
+    if(!web_view_bridge.web_view_register_script_message_handler(
+        event_handler, on_native_event,
+        new std::shared_ptr<NativeBridgeContext>(context), destroy_data, script_world)) {
+        orion::log_debug("WebExtensions: failed to register %s", event_handler.c_str());
+    }
+}
+
 void
 WebExtensionsRuntimeImpl::configure_web_view(
     orion::bridge::WebViewBridge& web_view_bridge)
 {
-    struct ContentScriptRegistration {
-        orion::ExtensionId extension_id;
-        std::string script_world;
-        std::string native_call_handler;
-        std::string native_event_handler;
-    };
-
     auto profile_world = m_profile_world;
     const auto add_profile_scripts =
         [profile_world, &web_view_bridge](
@@ -846,7 +871,6 @@ WebExtensionsRuntimeImpl::configure_web_view(
     std::vector<std::string> sidebar_matches;
     std::vector<std::string> background_matches;
     std::vector<std::string> side_panel_matches;
-    std::vector<ContentScriptRegistration> content_script_bridges;
     auto proxy_settings_tokens = std::make_shared<ProxySettingsTokens>();
     std::random_device random;
     for(const auto& weakref : m_extension_list.value_or(WebExtensionList())) {
@@ -884,98 +908,6 @@ WebExtensionsRuntimeImpl::configure_web_view(
         add_profile_scripts(
             extension.get(), v2::SecurityProfile::BackgroundScript,
             extension_background_matches, {}, proxy_settings_token);
-
-        const auto content_scripts = extension->content_scripts();
-        const std::string isolated_world =
-            content_script_world(extension->extension_id());
-        std::vector<std::string> isolated_api_matches;
-        bool isolated_api_all_frames = false;
-        for(const auto& content_script : content_scripts) {
-            if(uses_main_world(content_script) || content_script.js.empty()) {
-                continue;
-            }
-            auto matches =
-                content_script_match_patterns(content_script.matches);
-            isolated_api_matches.insert(
-                isolated_api_matches.end(), matches.begin(), matches.end());
-            isolated_api_all_frames =
-                isolated_api_all_frames || content_script.all_frames;
-        }
-        std::sort(isolated_api_matches.begin(), isolated_api_matches.end());
-        isolated_api_matches.erase(
-            std::unique(
-                isolated_api_matches.begin(), isolated_api_matches.end()),
-            isolated_api_matches.end());
-
-        if(!isolated_api_matches.empty()) {
-            const std::string native_call_handler =
-                content_script_handler_name(
-                    "nativeCallBridgeContentScript",
-                    extension->extension_id());
-            const std::string native_event_handler =
-                content_script_handler_name(
-                    "nativeEventBridgeContentScript",
-                    extension->extension_id());
-            const auto bridge_frames = isolated_api_all_frames
-                ? WebViewScriptFrames::all_frames
-                : WebViewScriptFrames::top_frame;
-            web_view_bridge.web_view_add_script(
-                isolated_api_matches, {},
-                content_script_bridge_configuration(
-                    native_call_handler, native_event_handler),
-                isolated_world, WebViewScriptInjectionTime::document_start,
-                bridge_frames);
-            for(const auto& script : script_source_for_extension(
-                extension.get(), v2::SecurityProfile::ContentScript)) {
-                web_view_bridge.web_view_add_script(
-                    isolated_api_matches, {}, script, isolated_world,
-                    WebViewScriptInjectionTime::document_start, bridge_frames);
-            }
-            content_script_bridges.push_back({
-                .extension_id = extension->extension_id(),
-                .script_world = isolated_world,
-                .native_call_handler = native_call_handler,
-                .native_event_handler = native_event_handler,
-            });
-        }
-
-        for(const auto& content_script : content_scripts) {
-            const auto matches =
-                content_script_match_patterns(content_script.matches);
-            if(matches.empty()) {
-                continue;
-            }
-            const auto exclude_matches =
-                content_script_match_patterns(content_script.exclude_matches);
-            const std::string script_world = uses_main_world(content_script)
-                ? std::string()
-                : isolated_world;
-            const auto frames = content_script_frames(content_script);
-
-            for(const auto& path : content_script.css) {
-                auto source = content_script_resource(*extension, path);
-                if(!source) {
-                    continue;
-                }
-                web_view_bridge.web_view_add_script(
-                    matches, exclude_matches,
-                    css_content_script_source(*extension, path, *source),
-                    script_world, WebViewScriptInjectionTime::document_start,
-                    frames);
-            }
-            for(const auto& path : content_script.js) {
-                auto source = content_script_resource(*extension, path);
-                if(!source) {
-                    continue;
-                }
-                web_view_bridge.web_view_add_script(
-                    matches, exclude_matches,
-                    javascript_content_script_source(
-                        *extension, path, *source),
-                    script_world,
-                    content_script_injection_time(content_script), frames);
-            }
-        }
     }
 
     const auto normalize_matches = [](std::vector<std::string>& matches) {
@@ -1025,22 +957,9 @@ WebExtensionsRuntimeImpl::configure_web_view(
 
     const auto extensions =
         get_extensions().value_or(WebExtensionList());
-    auto destroy_data = [](void* context) {
-        delete static_cast<std::shared_ptr<NativeBridgeContext>*>(context);
-    };
-    auto on_native_call =
-        [](const std::string& message_json, void* context) {
-            static_cast<std::shared_ptr<NativeBridgeContext>*>(context)
-                ->get()->on_native_call(message_json);
-        };
-    auto on_native_event =
-        [](const std::string& message_json, void* context) {
-            static_cast<std::shared_ptr<NativeBridgeContext>*>(context)
-                ->get()->on_native_event(message_json);
-    };
     const auto register_profile_bridge =
         [profile_world, &web_view_bridge, &extensions,
-            destroy_data, on_native_call, on_native_event, proxy_settings_tokens](
+            proxy_settings_tokens](
             v2::SecurityProfile security_profile)
     {
         auto context = std::make_shared<NativeBridgeContext>(
@@ -1051,47 +970,118 @@ WebExtensionsRuntimeImpl::configure_web_view(
             profile_handler_name("nativeCallBridge", security_profile);
         const std::string event_handler =
             profile_handler_name("nativeEventBridge", security_profile);
-        if(!web_view_bridge.web_view_register_script_message_handler(
-            call_handler, on_native_call,
-            new std::shared_ptr<NativeBridgeContext>(context), destroy_data)) {
-            orion::log_debug(
-                "WebExtensions: failed to register %s call handler",
-                security_profile_name(security_profile));
-        }
-        if(!web_view_bridge.web_view_register_script_message_handler(
-            event_handler, on_native_event,
-            new std::shared_ptr<NativeBridgeContext>(context), destroy_data)) {
-            orion::log_debug(
-                "WebExtensions: failed to register %s event handler",
-                security_profile_name(security_profile));
-        }
+        register_native_bridge(web_view_bridge, context, call_handler, event_handler);
     };
     register_profile_bridge(v2::SecurityProfile::ExtensionPage);
     register_profile_bridge(v2::SecurityProfile::BackgroundScript);
     watch_page_activation(web_view_bridge, side_panel_matches);
+    update_content_scripts(web_view_bridge, extensions, {});
+}
 
-    for(const auto& bridge : content_script_bridges) {
-        auto content_context = std::make_shared<NativeBridgeContext>(
-            web_view_bridge, extensions, profile_world, bridge.script_world,
-            bridge.extension_id,
-            v2::SecurityProfile::ContentScript);
-        if(!web_view_bridge.web_view_register_script_message_handler(
-            bridge.native_call_handler, on_native_call,
-            new std::shared_ptr<NativeBridgeContext>(content_context),
-            destroy_data, bridge.script_world)) {
-            orion::log_debug(
-                "WebExtensions: failed to register content-script call "
-                "handler for %s",
-                bridge.extension_id.value.c_str());
+void
+WebExtensionsRuntimeImpl::update_content_scripts(
+    orion::bridge::WebViewBridge& web_view_bridge, const WebExtensionList& added,
+    const std::vector<orion::ExtensionId>& removed)
+{
+    auto* host = web_view_bridge.host();
+    if(!host) return;
+    for(const auto& id : removed) {
+        const auto world = content_script_world(id);
+        __onMessage.removeListeners(web_view_bridge, world);
+        host->web_view_remove_content_scripts(world);
+    }
+    for(const auto& weakref : added) {
+        auto extension = weakref.lock();
+        if(!extension) continue;
+        const auto content_scripts = extension->content_scripts();
+        const std::string isolated_world =
+            content_script_world(extension->extension_id());
+        std::vector<std::string> isolated_api_matches;
+        bool isolated_api_all_frames = false;
+        for(const auto& content_script : content_scripts) {
+            if(uses_main_world(content_script) || content_script.js.empty()) {
+                continue;
+            }
+            auto matches =
+                content_script_match_patterns(content_script.matches);
+            isolated_api_matches.insert(
+                isolated_api_matches.end(), matches.begin(), matches.end());
+            isolated_api_all_frames =
+                isolated_api_all_frames || content_script.all_frames;
         }
-        if(!web_view_bridge.web_view_register_script_message_handler(
-            bridge.native_event_handler, on_native_event,
-            new std::shared_ptr<NativeBridgeContext>(content_context),
-            destroy_data, bridge.script_world)) {
-            orion::log_debug(
-                "WebExtensions: failed to register content-script event "
-                "handler for %s",
-                bridge.extension_id.value.c_str());
+        std::sort(isolated_api_matches.begin(), isolated_api_matches.end());
+        isolated_api_matches.erase(
+            std::unique(
+                isolated_api_matches.begin(), isolated_api_matches.end()),
+            isolated_api_matches.end());
+
+        if(!isolated_api_matches.empty()) {
+            const std::string native_call_handler =
+                content_script_handler_name(
+                    "nativeCallBridgeContentScript",
+                    extension->extension_id());
+            const std::string native_event_handler =
+                content_script_handler_name(
+                    "nativeEventBridgeContentScript",
+                    extension->extension_id());
+            const auto bridge_frames = isolated_api_all_frames
+                ? WebViewScriptFrames::all_frames
+                : WebViewScriptFrames::top_frame;
+            web_view_bridge.web_view_add_script(
+                isolated_api_matches, {},
+                content_script_bridge_configuration(
+                    native_call_handler, native_event_handler),
+                isolated_world, WebViewScriptInjectionTime::document_start,
+                bridge_frames, isolated_world);
+            for(const auto& script : script_source_for_extension(
+                extension.get(), v2::SecurityProfile::ContentScript)) {
+                web_view_bridge.web_view_add_script(
+                    isolated_api_matches, {}, script, isolated_world,
+                    WebViewScriptInjectionTime::document_start, bridge_frames, isolated_world);
+            }
+            auto context = std::make_shared<NativeBridgeContext>(
+                web_view_bridge, WebExtensionList{extension}, m_profile_world,
+                isolated_world, extension->extension_id(), v2::SecurityProfile::ContentScript);
+            register_native_bridge(web_view_bridge, context,
+                native_call_handler, native_event_handler, isolated_world);
+        }
+
+        for(const auto& content_script : content_scripts) {
+            const auto matches =
+                content_script_match_patterns(content_script.matches);
+            if(matches.empty()) {
+                continue;
+            }
+            const auto exclude_matches =
+                content_script_match_patterns(content_script.exclude_matches);
+            const std::string script_world = uses_main_world(content_script)
+                ? std::string()
+                : isolated_world;
+            const auto frames = content_script_frames(content_script);
+
+            for(const auto& path : content_script.css) {
+                auto source = content_script_resource(*extension, path);
+                if(!source) {
+                    continue;
+                }
+                web_view_bridge.web_view_add_script(
+                    matches, exclude_matches,
+                    css_content_script_source(*extension, path, *source),
+                    script_world, WebViewScriptInjectionTime::document_start,
+                    frames, isolated_world);
+            }
+            for(const auto& path : content_script.js) {
+                auto source = content_script_resource(*extension, path);
+                if(!source) {
+                    continue;
+                }
+                web_view_bridge.web_view_add_script(
+                    matches, exclude_matches,
+                    javascript_content_script_source(
+                        *extension, path, *source),
+                    script_world,
+                    content_script_injection_time(content_script), frames, isolated_world);
+            }
         }
     }
 }

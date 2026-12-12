@@ -315,7 +315,7 @@ private:
     void detach();
     struct State;
 
-    void update_background_pages();
+    void update_extensions();
     std::shared_ptr<WebExtensions::WebExtension> extension_for_uri(
         const Uri& uri) const;
     WebExtensions::WebExtensionSchemeResponse extension_resource_for_request(
@@ -863,7 +863,9 @@ public:
         const std::vector<std::string>& exclude_matches,
         const std::string& script, const std::string& script_world = {},
         WebViewScriptInjectionTime injection_time = WebViewScriptInjectionTime::document_start,
-        WebViewScriptFrames frames = WebViewScriptFrames::all_frames) = 0;
+        WebViewScriptFrames frames = WebViewScriptFrames::all_frames,
+        const std::string& content_script_owner = {}) = 0;
+    virtual void web_view_remove_content_scripts(const std::string& owner) = 0;
     // context is opaque to the host. The caller supplies its teardown; the
     // host invokes destroy_context if registration fails or when the native
     // handler is disconnected.
@@ -897,7 +899,8 @@ public:
         const std::vector<std::string>& exclude_matches,
         const std::string& script, const std::string& script_world = {},
         WebViewScriptInjectionTime injection_time = WebViewScriptInjectionTime::document_start,
-        WebViewScriptFrames frames = WebViewScriptFrames::all_frames) const;
+        WebViewScriptFrames frames = WebViewScriptFrames::all_frames,
+        const std::string& content_script_owner = {}) const;
     bool web_view_register_script_message_handler(
         const std::string& name, WebViewHost::WebViewMessageHandler handler,
         void* context, void(*destroy_context)(void* context),

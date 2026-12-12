@@ -249,7 +249,7 @@ struct WebViewFactoryBridge::State {
         std::map<ExtensionId, std::weak_ptr<WebExtension>>;
 
     bool initialized = false;
-    std::optional<WebExtensionMap> background_extensions;
+    WebExtensionMap extensions;
     std::shared_ptr<WebExtensionsRuntime::OnExtensionsUpdateDelegate>
         extensions_update_delegate;
 };
@@ -319,14 +319,14 @@ WebViewFactoryBridge::initialize()
         auto bridge = weak_bridge.lock();
         auto state = weak_state.lock();
         if(bridge && state && bridge->m_state == state) {
-            bridge->update_background_pages();
+            bridge->update_extensions();
         }
     };
     state->extensions_update_delegate =
         std::make_shared<WebExtensionsRuntime::OnExtensionsUpdateDelegate>(
             std::move(extensions_update));
     runtime->on_extensions_update += state->extensions_update_delegate;
-    if(runtime->is_ready()) update_background_pages();
+    if(runtime->is_ready()) update_extensions();
 }
 
 bool
@@ -522,7 +522,7 @@ WebViewFactoryBridge::extension_proxy_for_request(
 }
 
 void
-WebViewFactoryBridge::update_background_pages()
+WebViewFactoryBridge::update_extensions()
 {
     auto world = m_parent.lock();
     if(!world || !m_host || !m_state) return;
@@ -537,39 +537,37 @@ WebViewFactoryBridge::update_background_pages()
     }
 
     WebExtensionBackgroundPagesChange change;
-    if(m_state->background_extensions) {
-        for(const auto& [extension_id, old_weak_extension]
-            : *m_state->background_extensions) {
-            auto old_extension = old_weak_extension.lock();
-            auto current = extensions.find(extension_id);
-            auto new_extension = current == extensions.end()
-                ? nullptr
-                : current->second.lock();
-            if(current == extensions.end()
-                || old_extension.get() != new_extension.get()) {
-                change.deleted.push_back(extension_id);
-            }
+    WebExtensionList added;
+    for(const auto& [extension_id, previous] : m_state->extensions) {
+        auto current = extensions.find(extension_id);
+        if(current == extensions.end() || previous.lock() != current->second.lock()) {
+            change.deleted.push_back(extension_id);
         }
     }
     for(const auto& [extension_id, new_weak_extension] : extensions) {
         auto new_extension = new_weak_extension.lock();
         if(!new_extension) continue;
-        auto previous = m_state->background_extensions
-            ? m_state->background_extensions->find(extension_id)
-            : State::WebExtensionMap::const_iterator();
-        auto old_extension = !m_state->background_extensions
-            || previous == m_state->background_extensions->end()
-            ? nullptr
-            : previous->second.lock();
-        auto uri = new_extension->background_page_uri();
-        if(old_extension.get() != new_extension.get() && uri) {
+        auto previous = m_state->extensions.find(extension_id);
+        if(previous != m_state->extensions.end() && previous->second.lock() == new_extension) {
+            continue;
+        }
+        added.push_back(new_extension);
+        if(auto uri = new_extension->background_page_uri()) {
             change.created.push_back({
                 .extension_id = extension_id,
                 .uri = std::move(*uri),
             });
         }
     }
-    m_state->background_extensions = std::move(extensions);
+    m_state->extensions = std::move(extensions);
+
+    // WebKit keeps the same user content manager across navigations. Refresh
+    // existing views before creating any new, already configured background views.
+    if(!added.empty() || !change.deleted.empty()) {
+        for(const auto& view : world->m_web_views) {
+            runtime->update_content_scripts(*view, added, change.deleted);
+        }
+    }
 
     if(!change.created.empty() || !change.deleted.empty()) {
         m_host->update_background_pages(change);

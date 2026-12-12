@@ -47,6 +47,20 @@ resolve_active_tab(
 } // namespace
 
 void
+WebExtensionsRuntimeImpl::sendMessage(
+    v2::Promise<rfl::Generic> promise, const int& tab_id,
+    const rfl::Generic& message, const v2::TabsSendMessageOptions* options)
+{
+    // WebKitGTK calls into the main frame only. Never redirect a request
+    // for a specific document or subframe to the top-level page.
+    if(options && (options->documentId || (options->frameId && *options->frameId != 0))) {
+        promise.reject("Only top-frame tab messaging is supported");
+        return;
+    }
+    dispatch_message(promise, promise.extension_id(), message, tab_id, false);
+}
+
+void
 TabsV2Impl::set_profile_world(
     std::weak_ptr<orion::bridge::ProfileWorld> profile_world)
 {
