@@ -1,4 +1,4 @@
-name: Fedora 43 Beta
+name: Fedora Beta
 
 on:
   push:
@@ -15,16 +15,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: fedora43-beta-${{ inputs.tag || github.ref_name }}
+  group: fedora-beta-${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: fedora:43
+    strategy:
+      matrix:
+        fedora: [43, 45]
+    container: fedora:${{ matrix.fedora }}
     timeout-minutes: 60
     env:
       LANG: C.UTF-8
       CMAKE_BUILD_PARALLEL_LEVEL: 4
+      FEDORA_VERSION: ${{ matrix.fedora }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -35,7 +39,7 @@ jobs:
             gtk4-devel libadwaita-devel webkitgtk6.0-devel libsecret-devel \
             python3 python3-gobject gettext fontconfig-devel pango-devel \
             libcurl-devel openssl-devel libpsl-devel re2-devel \
-            libjpeg-turbo-devel libwebp-devel bzip2-devel zlib-ng-compat-devel
+            libjpeg-turbo-devel libwebp-devel bzip2-devel zlib-ng-compat-devel rpm-build
 
       - name: Validate beta tag
         id: tag
@@ -59,38 +63,26 @@ jobs:
 
       - name: Build and install Orion
         run: |
-          cmake -S . -B build/fedora43-beta -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install/fedora43-beta" \
+          build="build/fedora${FEDORA_VERSION}-beta"
+          cmake -S . -B "$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install/fedora${FEDORA_VERSION}-beta" \
             -DCMAKE_INSTALL_LIBDIR=lib64 -DORION_COMMON_USE_GLIB=ON \
             -DENABLE_WEBKIT=ON -DORION_USE_SYSTEM_WEBKIT=ON
-          cmake --build build/fedora43-beta --target oriongtk
-          cmake --install build/fedora43-beta
+          cmake --build "$build" --target oriongtk
+          cmake --install "$build"
 
-      - name: Package runtime files
-        shell: bash
+      - name: Package Fedora beta
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          name=orion-fedora43-x86_64
-          mkdir -p "dist/$name"/{bin,lib64,extensions}
-          install -m 755 install/fedora43-beta/bin/oriongtk "dist/$name/bin/"
-          cp -a install/fedora43-beta/lib64/liborion_*.so* "dist/$name/lib64/"
-          cp build/fedora43-beta/orion-api-test.{crx,xpi} "dist/$name/extensions/"
-          cp LICENSE NOTICE "dist/$name/"
-          cp docs/fedora-beta.md "dist/$name/README.md"
-          ldd "$PWD/dist/$name/bin/oriongtk" | tee dist/linkage.txt
-          if grep -q 'not found' dist/linkage.txt; then exit 1; fi
-          grep -Fq "liborion_core.so => $PWD/dist/$name/" dist/linkage.txt
-          grep -q 'libwebkitgtk-6.0.so' dist/linkage.txt
-          cd dist
-          tar -czf "$name.tar.gz" "$name"
-          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          test "$(rpm --eval '%{fedora}')" = "$FEDORA_VERSION"
+          bash scripts/package-fedora-beta.sh "$TAG"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: fedora43-beta
+          name: fedora${{ matrix.fedora }}-beta
           if-no-files-found: error
-          path: |
-            dist/orion-fedora43-x86_64.tar.gz
-            dist/orion-fedora43-x86_64.tar.gz.sha256
+          path: dist/
 
   prerelease:
     needs: build
@@ -104,15 +96,20 @@ jobs:
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: fedora43-beta
+          pattern: fedora*-beta
+          merge-multiple: true
       - name: Publish GitHub prerelease
         run: |
           assets=(orion-fedora43-x86_64.tar.gz orion-fedora43-x86_64.tar.gz.sha256)
+          for package in *.fc43.x86_64.rpm *.fc45.x86_64.rpm; do
+            [[ -f "$package" && -f "$package.sha256" ]]
+            assets+=("$package" "$package.sha256")
+          done
           if prerelease=$(gh release view --json isPrerelease --jq .isPrerelease -- "$TAG"); then
             [[ "$prerelease" == true ]]
             gh release upload --clobber "$TAG" "${assets[@]}"
           else
             gh release create "$TAG" "${assets[@]}" --verify-tag --prerelease \
-              --title "Orion $TAG (Fedora 43 x86_64)" \
-              --notes 'Extract the tarball and follow README.md to install Fedora runtime dependencies and launch Orion.'
+              --title "Orion $TAG (Fedora 43 and 45 x86_64)" \
+              --notes 'Install the .fc43.x86_64.rpm on Fedora 43 or the .fc45.x86_64.rpm on Fedora 45 with sudo dnf install ./<filename>. Launch Orion from the app menu or run oriongtk. The tarball is for Fedora 43 only.'
           fi
