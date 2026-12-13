@@ -41,27 +41,37 @@ jobs:
             libcurl-devel openssl-devel libpsl-devel re2-devel \
             libjpeg-turbo-devel libwebp-devel bzip2-devel zlib-ng-compat-devel rpm-build
 
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: packaging
+          persist-credentials: false
+
       - name: Validate beta tag
         id: tag
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          [[ "$TAG" == v*-beta* ]]
+          bash packaging/scripts/test-fedora-beta-version.sh
           git check-ref-format "refs/tags/$TAG"
+          bash packaging/scripts/fedora-beta-version.sh "$TAG" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: source
           persist-credentials: false
 
       - name: Check out submodules except WebKit
+        working-directory: source
         run: >-
-          git -c safe.directory="$GITHUB_WORKSPACE" -c submodule.third_party/WebKit.update=none
+          git -c safe.directory="$PWD" -c submodule.third_party/WebKit.update=none
           submodule update --init --recursive --depth 1
 
       - name: Build and install Orion
+        working-directory: source
         run: |
           build="build/fedora${FEDORA_VERSION}-beta"
           cmake -S . -B "$build" -G Ninja \
@@ -72,17 +82,19 @@ jobs:
           cmake --install "$build"
 
       - name: Package Fedora beta
+        working-directory: source
         env:
-          TAG: ${{ steps.tag.outputs.tag }}
+          RPM_VERSION: ${{ steps.tag.outputs.version }}
+          RPM_RELEASE: ${{ steps.tag.outputs.release }}
         run: |
           test "$(rpm --eval '%{fedora}')" = "$FEDORA_VERSION"
-          bash scripts/package-fedora-beta.sh "$TAG"
+          bash ../packaging/scripts/package-fedora-beta.sh "$RPM_VERSION" "$RPM_RELEASE"
 
       - uses: actions/upload-artifact@v6
         with:
           name: fedora${{ matrix.fedora }}-beta
           if-no-files-found: error
-          path: dist/
+          path: source/dist/
 
   prerelease:
     needs: build

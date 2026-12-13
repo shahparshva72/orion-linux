@@ -11,7 +11,7 @@ Run `rpm -E '%{fedora}'` to check your Fedora version, then download the matchin
 | 43 | `.fc43.x86_64.rpm` |
 | 45 | `.fc45.x86_64.rpm` |
 
-The packages link to Fedora's system libraries and are not interchangeable. For example, on Fedora 45:
+Both RPMs are published in the same prerelease. They link to Fedora's system libraries and are not interchangeable. For example, on Fedora 45:
 
 ```sh
 sha256sum -c ./orion-linux-*.fc45.x86_64.rpm.sha256
