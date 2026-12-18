@@ -66,8 +66,7 @@ namespace {
         //that operation gets discarded based on epoch mismatch and the newly received epoch forces a rerun
         std::string current_reader_epoch;
 
-        // The first load and navigation from a native page have no WebKit
-        // history item for the pending destination until it commits.
+        // A new destination may have no history item until the first commit.
         std::string uncommitted_uri;
 
         uint find_total_matches = 0;
@@ -448,6 +447,17 @@ webkit_web_view_snapshot_finished_cb(GObject* web_view, GAsyncResult* result, gp
 }
 
 static void
+save_webkit_session(orion::UpdateTabQuery& query, WebKitWebView* view)
+{
+    g_autoptr(WebKitWebViewSessionState) state = webkit_web_view_get_session_state(view);
+    g_autoptr(GBytes) bytes = webkit_web_view_session_state_serialize(state);
+    gsize size;
+    const auto* data = static_cast<const uint8_t*>(g_bytes_get_data(bytes, &size));
+    query.session_state.assign(data, data + size);
+    query.update_session_state = true;
+}
+
+static void
 snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
 {
     auto content_strong = content_weak.lock();
@@ -496,13 +506,7 @@ snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
     tab_query.update_snapshot_image = true;
     tab_query.snapshot_image = std::move(snapshot_data);
 
-    g_autoptr(WebKitWebViewSessionState) state = webkit_web_view_get_session_state(content->content_webview);
-    GBytes* buf = webkit_web_view_session_state_serialize(state);
-    gsize len;
-    uint8_t* start = static_cast<uint8_t*>(g_bytes_unref_to_data(buf, &len));
-    tab_query.update_session_state = true;
-    tab_query.session_state.assign(start, start+len);
-    g_free(start);
+    save_webkit_session(tab_query, content->content_webview);
 
 
     orion::gtk::WeakRefWrapper main_window_weak(main_window);
@@ -787,6 +791,16 @@ orion_webview_tab_content_get_reader_mode_enabled(OrionWebviewTabContent* conten
 
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 static void
+select_webview_history_item(OrionWebviewTabContent* content)
+{
+    content->current_back_forward_index = content->webview_current_back_forward_index;
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_BACK]);
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_FORWARD]);
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_BACK_LIST]);
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_FORWARD_LIST]);
+}
+
+static void
 orion_webview_tab_content_show_webview(OrionWebviewTabContent* content)
 {
     orion::log_verbose("orion_webview_tab_content_show_webview: tab_id=%lld", content->id.value);
@@ -809,11 +823,7 @@ orion_webview_tab_content_show_webview(OrionWebviewTabContent* content)
             orion_webview_tab_content_set_tab_favicon(content, G_ICON(texture));
         }
 
-        content->current_back_forward_index = content->webview_current_back_forward_index;
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_BACK]);
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_FORWARD]);
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_BACK_LIST]);
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_FORWARD_LIST]);
+        select_webview_history_item(content);
         
         orion_webview_tab_content_save_state(content);
         g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_URI]);
@@ -848,18 +858,23 @@ orion_webview_tab_content_show_process_error(OrionWebviewTabContent* content, We
         content->is_on_custom_widget = false;
         content->next_load_finished_should_show_webview = false;
 
-        // A fresh view can replace an older one after Back to Start Page.
-        // Clear its obsolete session or restore will prefer it over the pending URI.
         auto* view = content->content_webview;
-        const auto& uri = content->cpp_data.uncommitted_uri;
-        if (!uri.empty() && !webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(view)) &&
+        auto* item = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(view));
+        auto& uri = content->cpp_data.uncommitted_uri;
+        // WebKit selects an existing history item before the load commits.
+        // Reload that item in place so later Forward entries survive.
+        const bool in_history = item && uri == webkit_back_forward_list_item_get_uri(item);
+        if (!uri.empty() && (!item || in_history) &&
             !webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(view))) {
+            // A fresh view must clear any obsolete session or restore will
+            // prefer the old page over the pending URI.
+            const auto index = in_history ? content->webview_current_back_forward_index : 0;
             orion::UpdateTabQuery query{
                 .id = content->id,
                 .uri = uri,
                 .session_state = {},
-                .back_forward_list_index = 0,
-                .webkit_back_forward_list_index = 0,
+                .back_forward_list_index = index,
+                .webkit_back_forward_list_index = index,
                 .merged_back_forward_list_length = content->back_forward_list_len,
                 .update_uri = true,
                 .update_session_state = true,
@@ -867,9 +882,14 @@ orion_webview_tab_content_show_process_error(OrionWebviewTabContent* content, We
                 .update_webkit_back_forward_list_index = true,
                 .update_merged_back_forward_list_length = true,
             };
+            if (in_history) save_webkit_session(query, view);
             global_core_api->update_tab(query, [](orion::Error err) {
                 VERIFY_LOG(err);
             });
+        }
+        if (in_history) {
+            uri.clear();
+            select_webview_history_item(content);
         }
     } else if (content->current_widget) {
         return;
