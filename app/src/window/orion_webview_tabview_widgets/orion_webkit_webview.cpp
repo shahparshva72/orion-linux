@@ -1956,11 +1956,11 @@ open_popup_window(orion::gtk::StrongRefWrapper popup_view,
 static void
 orion_webkit_webview_ready_to_show(WebKitWebView* web_view)
 {
-    // Keep the reference from create() until the permission check and tab creation finish.
-    auto popup_view = orion::gtk::StrongRefWrapper::create_raw(web_view);
-
+    // A form targeting a new window can emit ready-to-show twice. Only the
+    // first emission owns the opener and the single reference from create().
     orion::gtk::GObjectPtr opener(G_OBJECT(g_object_steal_data(G_OBJECT(web_view), "orion-popup-opener")));
     if (!opener) return;
+    auto popup_view = orion::gtk::StrongRefWrapper::create_raw(web_view);
     auto* opener_raw = WEBKIT_WEB_VIEW(opener.get());
 
     OrionWindow* opener_win = ORION_WINDOW(gtk_widget_get_root(GTK_WIDGET(opener_raw)));
