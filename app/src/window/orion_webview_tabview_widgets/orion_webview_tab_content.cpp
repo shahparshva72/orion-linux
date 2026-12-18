@@ -1294,6 +1294,22 @@ orion_webview_tab_content_go_forward(OrionWebviewTabContent* content)
 #endif
 }
 
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+static void
+reload_webview(OrionWebviewTabContent* content, bool bypass_cache)
+{
+    auto* webview = content->content_webview;
+    if (!webview) return;
+    if (content->current_widget && !content->is_on_custom_widget && !content->cpp_data.uncommitted_uri.empty()) {
+        webkit_web_view_load_uri(webview, content->cpp_data.uncommitted_uri.c_str());
+    } else if (bypass_cache) {
+        webkit_web_view_reload_bypass_cache(webview);
+    } else {
+        webkit_web_view_reload(webview);
+    }
+}
+#endif
+
 void
 orion_webview_tab_content_reload(OrionWebviewTabContent* content)
 {
@@ -1336,10 +1352,8 @@ orion_webview_tab_content_reload(OrionWebviewTabContent* content)
             return;
         }
     }
-    else if (content->current_widget && !content->cpp_data.uncommitted_uri.empty()) {
-        webkit_web_view_load_uri(content->content_webview, content->cpp_data.uncommitted_uri.c_str());
-    } else {
-        webkit_web_view_reload(content->content_webview);
+    else {
+        reload_webview(content, false);
     }
 #endif
 }
@@ -4020,10 +4034,7 @@ void
 orion_webview_tab_content_reload_bypass_cache(OrionWebviewTabContent* content)
 {
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
-    WebKitWebView* webview = ORION_WEBVIEW_TAB_CONTENT(content)->content_webview;
-    if (webview) {
-        webkit_web_view_reload_bypass_cache(webview);
-    }
+    reload_webview(content, true);
 #endif // defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 }
 
