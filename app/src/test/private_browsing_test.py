@@ -38,6 +38,18 @@ class StoragePage(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        if self.path == "/private/block":
+            self.wfile.write(b"""<!doctype html><script>
+                const child = window.open("/observed/unexpected", "child");
+                const timer = setInterval(() => {
+                    if (!child || child.closed) {
+                        clearInterval(timer);
+                        fetch("/observed/blocked");
+                    }
+                }, 25);
+            </script>""")
+            return
+
         if self.path == "/private/form":
             self.wfile.write(b"""<!doctype html>
                 <form method="post" target="child" action="/private/submit">
@@ -150,21 +162,33 @@ class PrivateBrowsingTest(unittest.TestCase):
             self.assertFalse(any("/private/" in url for url in history), history)
             self.assertIsNone(db.execute("SELECT id FROM windows WHERE is_private").fetchone())
 
-    def test_private_popup_preserves_post_with_user_agent_override(self):
+    def test_blocked_popup_name_can_be_reused_for_post_with_user_agent_override(self):
         browser = self.launch(["oriongtk", self.origin + "/regular/write"])
         self.expect_storage("regular/write", "empty")
         self.regular, = self.windows()
 
-        # Allow popups and choose Firefox for this origin in the disposable profile.
+        # Block popups and choose Firefox for this origin in the disposable profile.
         site = "settings::website::specific::" + self.origin.removeprefix("http://")
         with closing(sqlite3.connect(self.database)) as db:
             db.executemany("""
                 INSERT OR REPLACE INTO settings(profile_id, key, value, type)
                 SELECT id, ?, ?, 'integer' FROM profiles WHERE is_default
-            """, [(site + "::popup_windows_default_setting", "1"), (site + "::user_agent", "4")])
+            """, [(site + "::popup_windows_default_setting", "2"), (site + "::user_agent", "4")])
             db.commit()
 
         opener = self.open_private("write", "empty")
+        self.activate(opener, "open-uri-in-current-tab", self.origin + "/private/block")
+        try:
+            self.assertEqual(self.observations.get(timeout=15), "blocked")
+        except queue.Empty:
+            self.fail("The blocked popup kept its named window open")
+        self.assertEqual(self.windows(), {self.regular, opener})
+
+        # Retry from the same opener using the previously blocked target name.
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("UPDATE settings SET value='1' WHERE key=?",
+                       (site + "::popup_windows_default_setting",))
+            db.commit()
         self.activate(opener, "open-uri-in-current-tab", self.origin + "/private/form")
         self.expect_storage("private/receipt", "private")
         popup, = self.windows() - {self.regular, opener}

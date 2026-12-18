@@ -833,6 +833,13 @@ open_link_in_preview_window(WebKitWebView* self, const char* new_uri)
     return TRUE;
 }
 
+static void
+cancel_pending_popup_navigation(OrionWebkitWebview* popup)
+{
+    if (auto pending = std::move(popup->cpp_data.pending_popup_navigation))
+        webkit_policy_decision_ignore(WEBKIT_POLICY_DECISION(pending.get()));
+}
+
 static gboolean
 orion_webkit_webview_decide_policy_navigation(WebKitWebView* self, WebKitPolicyDecision* decision)
 {
@@ -841,9 +848,8 @@ orion_webkit_webview_decide_policy_navigation(WebKitWebView* self, WebKitPolicyD
 
     // WebKit can request navigation before the asynchronous popup permission check finishes.
     if (orion_webview->cpp_data.awaiting_popup_window) {
-        auto& pending = orion_webview->cpp_data.pending_popup_navigation;
-        if (pending) webkit_policy_decision_ignore(WEBKIT_POLICY_DECISION(pending.get()));
-        pending.reset(G_OBJECT(g_object_ref(decision)));
+        cancel_pending_popup_navigation(orion_webview);
+        orion_webview->cpp_data.pending_popup_navigation.reset(G_OBJECT(g_object_ref(decision)));
         return TRUE;
     }
 
@@ -1911,7 +1917,7 @@ block_popup(orion::gtk::WeakRefWrapper opener_weak,
 // Testing: https://webbrowsertools.com/popup-blocker/
 // TODO: Popup windows open as: New window / New tab / Nested tab
 static void
-open_popup_window(orion::gtk::StrongRefWrapper popup_view,
+open_popup_window(std::shared_ptr<OrionWebkitWebview> popup_view,
                   orion::gtk::WeakRefWrapper opener_weak,
                   orion::ProfileId profile_id,
                   orion::PrivateMode private_mode)
@@ -1943,11 +1949,9 @@ open_popup_window(orion::gtk::StrongRefWrapper popup_view,
                 global_core_api->delete_windows({window_id}, [](orion::Error err){ VERIFY_LOG(err); });
                 return;
             }
-            auto* popup = ORION_WEBKIT_WEBVIEW(popup_view.get());
-
             // Use the original view so window.opener and the network session survive.
             OrionWebviewTabContent* content =
-                orion_webview_tab_content_new_from_webview(tab_reply.id, popup);
+                orion_webview_tab_content_new_from_webview(tab_reply.id, popup_view.get());
             g_object_ref_sink(content);
             defer([content]{ g_object_unref(content); });
 
@@ -1962,13 +1966,28 @@ open_popup_window(orion::gtk::StrongRefWrapper popup_view,
 }
 
 static void
+release_popup_view(OrionWebkitWebview* popup)
+{
+    // The disk thread can destroy the last copy of a core callback. Release
+    // WebKit objects on the GTK thread, including on permission or tab errors.
+    g_idle_add_once([](gpointer data) {
+        auto* view = ORION_WEBKIT_WEBVIEW(data);
+        // A pending decision retains the view and its target name. An approved
+        // view already has a tab parent, even if its window isn't rooted yet.
+        if (!gtk_widget_get_parent(GTK_WIDGET(view)))
+            cancel_pending_popup_navigation(view);
+        g_object_unref(view);
+    }, popup);
+}
+
+static void
 orion_webkit_webview_ready_to_show(WebKitWebView* web_view)
 {
     // A form targeting a new window can emit ready-to-show twice. Only the
     // first emission owns the opener and the single reference from create().
     orion::gtk::GObjectPtr opener(G_OBJECT(g_object_steal_data(G_OBJECT(web_view), "orion-popup-opener")));
     if (!opener) return;
-    auto popup_view = orion::gtk::StrongRefWrapper::create_raw(web_view);
+    std::shared_ptr<OrionWebkitWebview> popup_view(ORION_WEBKIT_WEBVIEW(web_view), release_popup_view);
     auto* opener_raw = WEBKIT_WEB_VIEW(opener.get());
 
     OrionWindow* opener_win = ORION_WINDOW(gtk_widget_get_root(GTK_WIDGET(opener_raw)));
@@ -3137,8 +3156,7 @@ orion_webview_dispose(GObject* object)
     orion::log_verbose("orion_webview_dispose");
     OrionWebkitWebview* self = ORION_WEBKIT_WEBVIEW(object);
 
-    if (auto pending = std::move(self->cpp_data.pending_popup_navigation))
-        webkit_policy_decision_ignore(WEBKIT_POLICY_DECISION(pending.get()));
+    cancel_pending_popup_navigation(self);
 
     g_clear_object(&self->last_hit_test_result);
     
