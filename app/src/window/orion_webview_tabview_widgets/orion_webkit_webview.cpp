@@ -78,6 +78,8 @@ namespace {
         std::string page_tweaks_epoch;
 
         orion::PrivateMode private_mode;
+        bool awaiting_popup_window = false;
+        orion::gtk::GObjectPtr pending_popup_navigation;
     };
 
     // Must match the UA set in webview_factory_host.cpp to preserve Cloudflare-fix behaviour.
@@ -779,13 +781,21 @@ apply_user_agent_and_continue(
         webkit_settings_set_user_agent(
             settings,
             wanted_ua.empty() ? k_default_user_agent : wanted_ua.c_str());
-        orion::log_debug("apply_user_agent_and_continue: UA changed, replaying navigation to %s",
-            uri_str.c_str());
-        webkit_policy_decision_ignore(decision_guard.get());
-        webkit_web_view_load_uri(webview, uri_str.c_str());
-        // decision_guard destructs at end of scope → g_object_unref
-    } else if (ua_nav_needs_password_scrape(nav_type)) {
-        // UA correct, user-initiated navigation — scrape credentials before allowing.
+        // load_uri starts a GET. Keep WebKit's original decision for form
+        // submissions so the request method and body survive a UA change.
+        auto* action = webkit_navigation_policy_decision_get_navigation_action(
+            WEBKIT_NAVIGATION_POLICY_DECISION(decision_guard.get()));
+        auto* request = webkit_navigation_action_get_request(action);
+        if (g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0) {
+            orion::log_debug("apply_user_agent_and_continue: UA changed, replaying navigation to %s",
+                uri_str.c_str());
+            webkit_policy_decision_ignore(decision_guard.get());
+            webkit_web_view_load_uri(webview, uri_str.c_str());
+            return;
+        }
+    }
+
+    if (ua_nav_needs_password_scrape(nav_type)) {
         // Add one ref so that on_scrape_username_password_finish can unref via defer,
         // and decision_guard can also unref at end of this scope.
         g_object_ref(decision_guard.get());
@@ -823,11 +833,25 @@ open_link_in_preview_window(WebKitWebView* self, const char* new_uri)
     return TRUE;
 }
 
+static void
+cancel_pending_popup_navigation(OrionWebkitWebview* popup)
+{
+    if (auto pending = std::move(popup->cpp_data.pending_popup_navigation))
+        webkit_policy_decision_ignore(WEBKIT_POLICY_DECISION(pending.get()));
+}
+
 static gboolean
 orion_webkit_webview_decide_policy_navigation(WebKitWebView* self, WebKitPolicyDecision* decision)
 {
     WebKitNavigationPolicyDecision* nav_policy = WEBKIT_NAVIGATION_POLICY_DECISION(decision);
     OrionWebkitWebview* orion_webview = ORION_WEBKIT_WEBVIEW(self);
+
+    // WebKit can request navigation before the asynchronous popup permission check finishes.
+    if (orion_webview->cpp_data.awaiting_popup_window) {
+        cancel_pending_popup_navigation(orion_webview);
+        orion_webview->cpp_data.pending_popup_navigation.reset(G_OBJECT(g_object_ref(decision)));
+        return TRUE;
+    }
 
     WebKitNavigationAction* nav_action =
         webkit_navigation_policy_decision_get_navigation_action(nav_policy);
@@ -1795,6 +1819,21 @@ orion_webkit_webview_query_permission_state(WebKitWebView* web_view, WebKitPermi
     return TRUE;
 }
 
+static void
+on_popup_root_changed(OrionWebkitWebview* popup, GParamSpec*, gpointer)
+{
+    if (!gtk_widget_get_root(GTK_WIDGET(popup))) return;
+    g_signal_handlers_disconnect_by_func(popup, (gpointer)on_popup_root_changed, nullptr);
+    popup->cpp_data.awaiting_popup_window = false;
+    auto pending = std::move(popup->cpp_data.pending_popup_navigation);
+    if (!pending) return;
+
+    // Only approved popups are parented. Apply the normal navigation policy once attached.
+    auto* decision = WEBKIT_POLICY_DECISION(pending.get());
+    if (!orion_webkit_webview_decide_policy_navigation(WEBKIT_WEB_VIEW(popup), decision))
+        webkit_policy_decision_use(decision);
+}
+
 static GtkWidget*
 orion_webkit_webview_create(WebKitWebView* self, WebKitNavigationAction* action)
 {
@@ -1806,6 +1845,18 @@ orion_webkit_webview_create(WebKitWebView* self, WebKitNavigationAction* action)
     if(!new_view_strong) return NULL;
 
     OrionWebkitWebview* new_view = ORION_WEBKIT_WEBVIEW(new_view_strong.get());
+
+    // Related views can still deliver script messages to the opener's manager
+    // after its tab closes. Keep the manager alive without retaining the tab.
+    auto* popup_manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(new_view));
+    auto* opener_manager = webkit_web_view_get_user_content_manager(self);
+    if (popup_manager != opener_manager) {
+        g_object_set_data_full(G_OBJECT(popup_manager), "orion-popup-opener-manager",
+            g_object_ref(opener_manager), g_object_unref);
+    }
+
+    new_view->cpp_data.awaiting_popup_window = true;
+    g_signal_connect(new_view, "notify::root", G_CALLBACK(on_popup_root_changed), nullptr);
 
     g_object_set_data_full(G_OBJECT(new_view), "orion-popup-opener",
         g_object_ref(self), g_object_unref);
@@ -1866,7 +1917,8 @@ block_popup(orion::gtk::WeakRefWrapper opener_weak,
 // Testing: https://webbrowsertools.com/popup-blocker/
 // TODO: Popup windows open as: New window / New tab / Nested tab
 static void
-open_popup_window(orion::gtk::WeakRefWrapper popup_weak,
+open_popup_window(std::shared_ptr<OrionWebkitWebview> popup_view,
+                  orion::gtk::WeakRefWrapper opener_weak,
                   orion::ProfileId profile_id,
                   orion::PrivateMode private_mode)
 {
@@ -1874,9 +1926,10 @@ open_popup_window(orion::gtk::WeakRefWrapper popup_weak,
     win_query.profile_id = profile_id;
     win_query.icon_name = "window-flat-symbolic";
     win_query.is_tab_group = true;
+    win_query.is_private = private_mode == orion::PrivateMode::yes;
 
     global_core_api->create_window(win_query,
-        [popup_weak, profile_id, private_mode](orion::CreateWindowReply win_reply)
+        [popup_view, opener_weak, profile_id, private_mode](orion::CreateWindowReply win_reply)
     {
         VERIFY_LOG(win_reply.err);
         orion::WindowId window_id = win_reply.id;
@@ -1885,41 +1938,57 @@ open_popup_window(orion::gtk::WeakRefWrapper popup_weak,
         tab_query.window_id = window_id;
 
         global_core_api->create_tab(tab_query,
-            [popup_weak, profile_id, private_mode, window_id](orion::CreateTabReply tab_reply)
+            [popup_view, opener_weak, profile_id, private_mode, window_id](orion::CreateTabReply tab_reply)
         {
-            VERIFY_LOG(tab_reply.err);
-
-            auto popup_strong = popup_weak.lock();
-            if (!popup_strong) return;
-            OrionWebkitWebview* popup = ORION_WEBKIT_WEBVIEW(popup_strong.get());
-
-            // Build a tab content backed by the already-loading popup webview.
+            auto* app = ORION_APP(g_application_get_default());
+            auto opener = opener_weak.lock();
+            if (tab_reply.err || !opener || !gtk_widget_get_root(GTK_WIDGET(opener.get())) ||
+                !app || orion_app_is_quitting(app)) {
+                // The opener may have closed while the database created the tab.
+                if (tab_reply.err) LOG_ERROR(tab_reply.err);
+                global_core_api->delete_windows({window_id}, [](orion::Error err){ VERIFY_LOG(err); });
+                return;
+            }
+            // Use the original view so window.opener and the network session survive.
             OrionWebviewTabContent* content =
-                orion_webview_tab_content_new_from_webview(tab_reply.id, popup);
+                orion_webview_tab_content_new_from_webview(tab_reply.id, popup_view.get());
             g_object_ref_sink(content);
             defer([content]{ g_object_unref(content); });
 
             // Register it so insert_page picks it up instead of creating a fresh webview.
-            OrionApp* app = ORION_APP(g_application_get_default());
             orion_app_add_shared_pinned_tab(app, content);
 
             MainWindow* new_win = main_window_new(
-                g_application_get_default(), profile_id, window_id, private_mode);
+                G_APPLICATION(app), profile_id, window_id, private_mode);
             gtk_window_present(GTK_WINDOW(new_win));
         });
     });
 }
 
 static void
+release_popup_view(OrionWebkitWebview* popup)
+{
+    // The disk thread can destroy the last copy of a core callback. Release
+    // WebKit objects on the GTK thread, including on permission or tab errors.
+    g_idle_add_once([](gpointer data) {
+        auto* view = ORION_WEBKIT_WEBVIEW(data);
+        // A pending decision retains the view and its target name. An approved
+        // view already has a tab parent, even if its window isn't rooted yet.
+        if (!gtk_widget_get_parent(GTK_WIDGET(view)))
+            cancel_pending_popup_navigation(view);
+        g_object_unref(view);
+    }, popup);
+}
+
+static void
 orion_webkit_webview_ready_to_show(WebKitWebView* web_view)
 {
-    // This ensures that the web_view that was created in create() virtual method is properly unreferenced
-    // (and finalized). Hopefully, this does not break WebKit internals by unreferencing too early.
-    defer([web_view]{ g_object_unref(web_view); });
-
-    WebKitWebView* opener_raw = WEBKIT_WEB_VIEW(
-        g_object_get_data(G_OBJECT(web_view), "orion-popup-opener"));
-    if (!opener_raw) return;
+    // A form targeting a new window can emit ready-to-show twice. Only the
+    // first emission owns the opener and the single reference from create().
+    orion::gtk::GObjectPtr opener(G_OBJECT(g_object_steal_data(G_OBJECT(web_view), "orion-popup-opener")));
+    if (!opener) return;
+    std::shared_ptr<OrionWebkitWebview> popup_view(ORION_WEBKIT_WEBVIEW(web_view), release_popup_view);
+    auto* opener_raw = WEBKIT_WEB_VIEW(opener.get());
 
     OrionWindow* opener_win = ORION_WINDOW(gtk_widget_get_root(GTK_WIDGET(opener_raw)));
     if (!opener_win) return;
@@ -1935,7 +2004,6 @@ orion_webkit_webview_ready_to_show(WebKitWebView* web_view)
         g_object_get_data(G_OBJECT(web_view), "orion-popup-request-uri"));
     std::string request_uri = request_uri_cstr ? request_uri_cstr : "";
 
-    orion::gtk::WeakRefWrapper popup_weak(ORION_WEBKIT_WEBVIEW(web_view));
     orion::gtk::WeakRefWrapper opener_weak(ORION_WEBKIT_WEBVIEW(opener_raw));
 
     bool should_clicked_link_open_new_tab = GPOINTER_TO_INT(
@@ -2025,49 +2093,23 @@ orion_webkit_webview_ready_to_show(WebKitWebView* web_view)
         return;
     }
     
-    // Step 1: read global default popup windows setting.
-    global_core_api->get_setting(profile_id,
-        orion::settings::websites::popup_windows_default_setting_for_all_websites,
-        [popup_weak, opener_weak, profile_id, private_mode, domain, request_uri]
-        (orion::GetSettingReply<orion::settings::PopupWindowsWebsiteSetting> global_reply)
-    {
-        VERIFY_LOG(global_reply.err);
-        using PWS = orion::settings::PopupWindowsWebsiteSetting;
+    using PopupSetting = orion::settings::PopupWindowsWebsiteSetting;
+    auto on_setting = [popup_view, opener_weak, profile_id, private_mode, request_uri]
+        (orion::GetSettingReply<PopupSetting> reply) {
+        VERIFY_LOG(reply.err);
+        if (reply.value == PopupSetting::allow)
+            open_popup_window(popup_view, opener_weak, profile_id, private_mode);
+        else
+            block_popup(opener_weak, request_uri, reply.value);
+    };
 
-        if (domain.empty()) {
-            if (global_reply.value == PWS::allow)
-                open_popup_window(popup_weak, profile_id, private_mode);
-            else
-                block_popup(opener_weak, request_uri, global_reply.value);
-            return;
-        }
-
-        std::string site_realm = std::format("settings::website::specific::{}", domain);
-        orion::GetSettingQuery popup_query{
-            .profile_id    = profile_id,
-            .key           = site_realm + "::popup_windows_default_setting",
-            .realm         = site_realm,
-            .key_name      = "popup_windows_default_setting",
-            .type          = "integer",
-            .default_value = orion::settings::marshal_value(global_reply.value),
-        };
-
-        // Step 2: read per-site popup setting, falling back to global default.
-        global_core_api->get_setting_raw(popup_query,
-            [popup_weak, opener_weak, profile_id, private_mode, request_uri]
-            (orion::GetSettingReply<std::string> per_site_reply)
-        {
-            VERIFY_LOG(per_site_reply.err);
-            orion::settings::PopupWindowsWebsiteSetting resolved{};
-            VERIFY_LOG(orion::settings::unmarshal_value(per_site_reply.value, &resolved));
-
-            using PWS = orion::settings::PopupWindowsWebsiteSetting;
-            if (resolved == PWS::allow)
-                open_popup_window(popup_weak, profile_id, private_mode);
-            else
-                block_popup(opener_weak, request_uri, resolved);
-        });
-    });
+    const auto& defaults = orion::settings::websites::popup_windows_default_setting_for_all_websites;
+    if (domain.empty()) {
+        global_core_api->get_setting(profile_id, defaults, std::move(on_setting));
+    } else {
+        global_core_api->get_setting_or_default(
+            profile_id, WEBSITE_SETTING(popup_windows_default_setting, domain), defaults, std::move(on_setting));
+    }
 }
 
 static gboolean
@@ -2297,8 +2339,6 @@ orion_webkit_webview_insecure_content_detected(WebKitWebView* web_view, WebKitIn
 
 //Start of webviews signal handlers
 
-//TODO Implement some error handler
-
 static void
 orion_webkit_webview_web_process_terminated(WebKitWebView* self, WebKitWebProcessTerminationReason reason)
 {
@@ -2310,6 +2350,15 @@ orion_webkit_webview_web_process_terminated(WebKitWebView* self, WebKitWebProces
         return;
     } else {
         orion::log_debug("orion_webkit_webview_web_process_terminated: reason=%d", reason);
+    }
+
+    auto* parent = gtk_widget_get_parent(GTK_WIDGET(self));
+    if (ORION_IS_WEBVIEW_TAB_CONTENT(parent)) {
+        auto* tab = ORION_WEBVIEW_TAB_CONTENT(parent);
+        if (orion_webview_tab_content_get_webview(tab) == self) {
+            orion_webview_tab_content_show_process_error(tab, reason);
+            return;
+        }
     }
 
     std::string title = _("Web process error occurred");
@@ -2858,7 +2907,7 @@ register_page_tweaks_disable_sticky_handlers(OrionWebkitWebview* self)
     WebKitUserContentManager* mgr = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(self));
 
     webkit_user_content_manager_register_script_message_handler(mgr, "pageTweaksEpoch", PAGE_TWEAKS_SCRIPT_WORLD);
-    g_signal_connect(mgr, "script-message-received::pageTweaksEpoch", G_CALLBACK(on_page_tweaks_epoch_received), self);
+    g_signal_connect_object(mgr, "script-message-received::pageTweaksEpoch", G_CALLBACK(on_page_tweaks_epoch_received), self, G_CONNECT_DEFAULT);
 
     std::string epoch_script = orion::gtk::get_page_tweaks_epoch_script("pageTweaksEpoch");
     //TODO: this should probably be shared globally
@@ -2883,8 +2932,8 @@ register_orion_internals_handler(OrionWebkitWebview* self)
 
     webkit_user_content_manager_register_script_message_handler(mgr, "orionInternals", PROGRAMMABLE_BUTTON_SCRIPT_WORLD);
     webkit_user_content_manager_register_script_message_handler_with_reply(mgr, "orionInternalsAsync", PROGRAMMABLE_BUTTON_SCRIPT_WORLD);
-    g_signal_connect(mgr, "script-message-received::orionInternals", G_CALLBACK(on_orion_internals_call_received), self);
-    g_signal_connect(mgr, "script-message-with-reply-received::orionInternalsAsync", G_CALLBACK(on_orion_internals_async_call_received), self);
+    g_signal_connect_object(mgr, "script-message-received::orionInternals", G_CALLBACK(on_orion_internals_call_received), self, G_CONNECT_DEFAULT);
+    g_signal_connect_object(mgr, "script-message-with-reply-received::orionInternalsAsync", G_CALLBACK(on_orion_internals_async_call_received), self, G_CONNECT_DEFAULT);
 }
 
 void
@@ -3106,6 +3155,8 @@ orion_webview_dispose(GObject* object)
 {
     orion::log_verbose("orion_webview_dispose");
     OrionWebkitWebview* self = ORION_WEBKIT_WEBVIEW(object);
+
+    cancel_pending_popup_navigation(self);
 
     g_clear_object(&self->last_hit_test_result);
     

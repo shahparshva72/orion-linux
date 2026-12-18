@@ -869,8 +869,7 @@ orion_app_get_profile_fns_for_quit_and_start(bool is_starting)
                 : orion::CleanupDownloadsTrigger::on_quit;
             orion::cleanup_downloads(profile_id, trigger, std::move(done_cb));
         },
-        // Delete all backend private data of each profile. This is a safety measure that should
-        // only be needed when the app was not closed gracefully.
+        // Older versions used a disk cache for private windows.
         [](orion::ProfileId profile_id, orion::ErrorFn done_cb){
             orion::profile::cleanup_private_data(profile_id, std::move(done_cb));
         },
@@ -994,7 +993,8 @@ orion_app_quit()
 
     orion_app_for_each_profile(orion_app_get_profile_fns_for_quit_and_start(false),
     [continue_quit=std::move(continue_quit)](orion::Error err){
-        VERIFY_LOG(err);
+        // Cleanup failures must not strand the main loop after the last window closes.
+        if (err) LOG_ERROR(err);
 
         global_core_api->get_default_profile_id([continue_quit](orion::GetDefaultProfileIdReply profile_reply){
             VERIFY_LOG(profile_reply.err);
@@ -1282,6 +1282,20 @@ orion_app_window_added(GtkApplication* app, GtkWindow* window)
     gtk_widget_add_controller(GTK_WIDGET(window), capture_controller);
 
     GTK_APPLICATION_CLASS(orion_app_parent_class)->window_added(app, window);
+}
+
+static void
+orion_app_window_removed(GtkApplication* app, GtkWindow* window)
+{
+    GTK_APPLICATION_CLASS(orion_app_parent_class)->window_removed(app, window);
+
+    // GTK 4.20's Wayland backend skips the parent D-Bus cleanup. GTK 4.22
+    // chains up correctly. Only consume GTK's export ID if it was left behind.
+    if (gtk_get_minor_version() != 20) return;
+    auto* connection = g_application_get_dbus_connection(G_APPLICATION(app));
+    if (!connection) return;
+    guint id = GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(window), "GtkApplicationImplDBus export id"));
+    if (id) g_dbus_connection_unexport_action_group(connection, id);
 }
 
 static void
@@ -1616,7 +1630,7 @@ orion_app_startup(OrionApp* self, std::vector<std::string> uris)
 
         orion_app_for_each_profile(orion_app_get_profile_fns_for_quit_and_start(true),
         [self,default_profile_id](orion::Error err){
-            VERIFY_LOG(err);
+            if (err) LOG_ERROR(err);
             auto pending = std::exchange(self->cpp_data.startup_uris, std::nullopt);
             orion::profile::open(default_profile_id, std::move(pending).value_or(std::vector<std::string>{}));
         });
@@ -1855,4 +1869,5 @@ orion_app_class_init(OrionAppClass* klass)
     G_APPLICATION_CLASS(klass)->dbus_register = orion_app_dbus_register;
     G_APPLICATION_CLASS(klass)->dbus_unregister = orion_app_dbus_unregister;
     GTK_APPLICATION_CLASS(klass)->window_added = orion_app_window_added;
+    GTK_APPLICATION_CLASS(klass)->window_removed = orion_app_window_removed;
 }

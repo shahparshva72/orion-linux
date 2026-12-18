@@ -584,37 +584,32 @@ WebExtensionWebViewFactoryImpl::apply_network_proxy_settings(
     return false;
 }
 
+static WebKitNetworkSession*
+create_network_session(orion::ProfileId profile_id, orion::PrivateMode private_mode)
+{
+    // A persistent network process can still write to the private cache during shutdown.
+    if (private_mode == orion::PrivateMode::yes) {
+        return webkit_network_session_new_ephemeral();
+    }
+
+    const auto parts = WebExtensionWebViewFactory::get_profile_path_parts(profile_id, private_mode);
+    const auto base = orion::str::join_strings(parts, G_DIR_SEPARATOR_S);
+    g_autofree char* data = g_build_filename(base.c_str(), "data", nullptr);
+    g_autofree char* cache = g_build_filename(base.c_str(), "cache", nullptr);
+    g_autofree char* cookies = g_build_filename(base.c_str(), "cookies.sqlite", nullptr);
+    auto* session = webkit_network_session_new(data, cache);
+    webkit_cookie_manager_set_persistent_storage(
+        webkit_network_session_get_cookie_manager(session), cookies, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
+    );
+    return session;
+}
+
 WebKitNetworkSession*
 WebExtensionWebViewFactoryImpl::sync_network_session()
 {
     if(!m_network_session) {
-        std::vector<std::string> base_path = WebExtensionWebViewFactory::get_profile_path_parts(
-            profile_id(),
-            private_mode()
-        );
-
-        std::vector<std::string> cookie_path = base_path;
-        cookie_path.push_back("cookies.sqlite");
-
-        std::vector<std::string> data_dir = base_path;
-        data_dir.push_back("data");
-
-        std::vector<std::string> cache_dir = base_path;
-        cache_dir.push_back("cache");
-
-        m_network_session.reset(
-            webkit_network_session_new(
-                orion::str::join_strings(data_dir, G_DIR_SEPARATOR_S).c_str(),
-                orion::str::join_strings(cache_dir, G_DIR_SEPARATOR_S).c_str()
-            )
-        );
-        WebKitCookieManager* cookie_manager = webkit_network_session_get_cookie_manager(m_network_session.get());
-        webkit_cookie_manager_set_persistent_storage(
-            cookie_manager,
-            orion::str::join_strings(cookie_path, G_DIR_SEPARATOR_S).c_str(),
-            WebKitCookiePersistentStorage::WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
-        );
-        orion::register_cookie_max_age_clamp(cookie_manager, profile_id());
+        m_network_session.reset(create_network_session(profile_id(), private_mode()));
+        orion::register_cookie_max_age_clamp(webkit_network_session_get_cookie_manager(m_network_session.get()), profile_id());
 
         WebKitWebsiteDataManager* website_data_manager = webkit_network_session_get_website_data_manager(m_network_session.get());
         webkit_website_data_manager_set_favicons_enabled(website_data_manager, TRUE);
@@ -682,6 +677,11 @@ WebExtensionWebViewFactoryImpl::sync_web_view_common(WebViewRef related_view)
     if(!profile_bridge) return nullptr;
     WebKitWebContext* context = sync_web_context();
     WebKitNetworkSession* network_session = sync_network_session();
+    // WebKitGTK 2.54.0–2.54.2 can abort a shared renderer on window close
+    // while destroying AcceleratedSurface's buffer timer. 2.54.3 moved that
+    // cleanup to the compositing thread. Check the runtime so upgrades take effect.
+    const bool needs_software_rendering = webkit_get_major_version() == 2 &&
+        webkit_get_minor_version() == 54 && webkit_get_micro_version() < 3;
     WebKitSettings* settings = webkit_settings_new_with_settings(
         "enable-write-console-messages-to-stdout", ENABLE_WRITE_CONSOLE_MESSAGES_TO_STDOUT,
         "enable-developer-extras", TRUE,
@@ -689,9 +689,9 @@ WebExtensionWebViewFactoryImpl::sync_web_view_common(WebViewRef related_view)
         //NOTE: specific known good user agent that avoids issues with cloudflare turnstile (https://www.scholarshipscanada.com/News/9/1415/Scholar-News) and also claude.ai
         //at time of writing, the "Ubuntu" substring seems to be freely replaceable while still passing these checks
         "user-agent", "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
-        // Disable hardware acceleration by default to avoid issues with GPU on for example `claude.ai` page.
-        // Note: We cannot disable hardware acceleration because Speedometer 3.0 test relies on it.
-        "hardware-acceleration-policy", WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
+        "hardware-acceleration-policy", needs_software_rendering
+            ? WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER
+            : WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
 
         // "enable-webaudio", TRUE,
         // "enable-media-stream", TRUE,

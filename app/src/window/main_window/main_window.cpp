@@ -1199,7 +1199,7 @@ main_window_finalize(GObject* object)
         orion::log_verbose("main_window_finalize: closing backend window %lld", owner_window_id.value);
         global_core_api->close_window(owner_window_id, [](orion::Error err){VERIFY_LOG(err);});
     }
-    orion::profile::on_window_finalized(profile_id, window_id, has_windows_for_profile);
+    orion::profile::on_window_finalized(profile_id, window_id, private_mode, has_windows_for_profile);
     global_core_api->unregister_ui_window(ui_window_id);
 
     int64_t main_window_count = global_core_api->unref_ui_window();

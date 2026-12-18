@@ -84,8 +84,9 @@ void quit(orion::ProfileId profile_id);
  * 
  * @param profile_id The profile that owned the finalized window
  * @param window_id The backend window ID that was finalized
+ * @param private_mode Whether this was a private window
  */
-void on_window_finalized(orion::ProfileId profile_id, orion::WindowId window_id, bool has_windows_for_profile);
+void on_window_finalized(ProfileId profile_id, WindowId window_id, PrivateMode private_mode, bool has_windows_for_profile);
 
 /**
  * @brief Checks if a profile should preserve its windows on quit

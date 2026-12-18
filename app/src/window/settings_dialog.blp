@@ -1949,7 +1949,7 @@ template $SettingsDialog: Adw.Dialog {
 
               Box settingLabelPR3 {
                 layout {
-                  row:2;
+                  row:3;
                   column:0;
                 }
                 margin-end:15;
@@ -1961,7 +1961,7 @@ template $SettingsDialog: Adw.Dialog {
               }
               Box box58{
                 layout {
-                  row:2;
+                  row:3;
                   column:1;
                 }
                 margin-bottom:15;
@@ -1990,7 +1990,7 @@ template $SettingsDialog: Adw.Dialog {
 
               Box settingLabelPR4 {
                 layout {
-                  row:3;
+                  row:4;
                   column:0;
                 }
                 margin-end:15;
@@ -2001,13 +2001,14 @@ template $SettingsDialog: Adw.Dialog {
               }
               Box box59{
                 layout {
-                  row:3;
+                  row:2;
                   column:1;
                 }
+                margin-bottom:15;
                 halign: start;
                 CheckButton disableHistoryCheckButton{
-                  sensitive: false; // TODO: implement this
                   label:_("Disable history");
+                  tooltip-text: _("Stop adding new visits to this profile’s history. Open tabs can still be restored.");
                   map => $on_disable_history_check_button_map();
                   toggled => $on_disable_history_check_button_toggled();
                 }

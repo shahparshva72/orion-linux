@@ -35,6 +35,9 @@ Db::open(const std::string& path, int flags)
         RAISE(ErrorCode::open, "failed to open database %s (%s): %s", m_path.c_str(), error_name(rc).c_str(), error_message());
     }
 
+    // Another connection may still be checkpointing the WAL during a quick relaunch.
+    // Set a bounded wait before the first statement that needs a database lock.
+    VERIFY(exec("PRAGMA busy_timeout = 2000;"));
     VERIFY(exec("PRAGMA foreign_keys = ON;"));    // enables foreign keys (they are disabled by default)
     //VERIFY(exec("PRAGMA strict = ON;"));          // does not do anything (must be used in CREATE TABLE statements instead)
 

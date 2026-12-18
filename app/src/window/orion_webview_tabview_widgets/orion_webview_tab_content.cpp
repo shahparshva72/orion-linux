@@ -66,6 +66,9 @@ namespace {
         //that operation gets discarded based on epoch mismatch and the newly received epoch forces a rerun
         std::string current_reader_epoch;
 
+        // A new destination may have no history item until the first commit.
+        std::string uncommitted_uri;
+
         uint find_total_matches = 0;
         uint find_current_match_index = 0;
         bool find_wrap_around = false;
@@ -145,7 +148,7 @@ struct _OrionWebviewTabContent
 
     std::vector<std::string> blocked_popup_urls;
 
-    GtkWidget* current_widget;
+    GtkWidget* current_widget; // A custom URI page or the temporary WebKit crash screen.
 
     gint width;
     gint height;
@@ -444,6 +447,17 @@ webkit_web_view_snapshot_finished_cb(GObject* web_view, GAsyncResult* result, gp
 }
 
 static void
+save_webkit_session(orion::UpdateTabQuery& query, WebKitWebView* view)
+{
+    g_autoptr(WebKitWebViewSessionState) state = webkit_web_view_get_session_state(view);
+    g_autoptr(GBytes) bytes = webkit_web_view_session_state_serialize(state);
+    gsize size;
+    const auto* data = static_cast<const uint8_t*>(g_bytes_get_data(bytes, &size));
+    query.session_state.assign(data, data + size);
+    query.update_session_state = true;
+}
+
+static void
 snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
 {
     auto content_strong = content_weak.lock();
@@ -492,13 +506,7 @@ snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
     tab_query.update_snapshot_image = true;
     tab_query.snapshot_image = std::move(snapshot_data);
 
-    g_autoptr(WebKitWebViewSessionState) state = webkit_web_view_get_session_state(content->content_webview);
-    GBytes* buf = webkit_web_view_session_state_serialize(state);
-    gsize len;
-    uint8_t* start = static_cast<uint8_t*>(g_bytes_unref_to_data(buf, &len));
-    tab_query.update_session_state = true;
-    tab_query.session_state.assign(start, start+len);
-    g_free(start);
+    save_webkit_session(tab_query, content->content_webview);
 
 
     orion::gtk::WeakRefWrapper main_window_weak(main_window);
@@ -783,6 +791,16 @@ orion_webview_tab_content_get_reader_mode_enabled(OrionWebviewTabContent* conten
 
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 static void
+select_webview_history_item(OrionWebviewTabContent* content)
+{
+    content->current_back_forward_index = content->webview_current_back_forward_index;
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_BACK]);
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_FORWARD]);
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_BACK_LIST]);
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_FORWARD_LIST]);
+}
+
+static void
 orion_webview_tab_content_show_webview(OrionWebviewTabContent* content)
 {
     orion::log_verbose("orion_webview_tab_content_show_webview: tab_id=%lld", content->id.value);
@@ -805,11 +823,7 @@ orion_webview_tab_content_show_webview(OrionWebviewTabContent* content)
             orion_webview_tab_content_set_tab_favicon(content, G_ICON(texture));
         }
 
-        content->current_back_forward_index = content->webview_current_back_forward_index;
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_BACK]);
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_CAN_GO_FORWARD]);
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_BACK_LIST]);
-        g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_FORWARD_LIST]);
+        select_webview_history_item(content);
         
         orion_webview_tab_content_save_state(content);
         g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_URI]);
@@ -828,6 +842,79 @@ orion_webview_tab_content_show_webview(OrionWebviewTabContent* content)
         }
         gtk_widget_set_visible(GTK_WIDGET(content->content_webview), true);
     }
+}
+
+// Keep WebKit's current navigation and Back list intact. A native page also avoids
+// starting another web process until the user decides to reload or navigate.
+void
+orion_webview_tab_content_show_process_error(OrionWebviewTabContent* content, WebKitWebProcessTerminationReason reason)
+{
+    if (content->is_suspended) return;
+    if (content->is_on_custom_widget) {
+        // Start Page stays visible while its first navigation is in flight.
+        // Replace the widget but keep its entry in the Back list.
+        if (!content->next_load_finished_should_show_webview) return;
+        g_clear_pointer(&content->current_widget, gtk_widget_unparent);
+        content->is_on_custom_widget = false;
+        content->next_load_finished_should_show_webview = false;
+
+        auto* view = content->content_webview;
+        auto* item = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(view));
+        auto& uri = content->cpp_data.uncommitted_uri;
+        // WebKit selects an existing history item before the load commits.
+        // Reload that item in place so later Forward entries survive.
+        const bool in_history = item && uri == webkit_back_forward_list_item_get_uri(item);
+        if (!uri.empty() && (!item || in_history) &&
+            !webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(view))) {
+            // A fresh view must clear any obsolete session or restore will
+            // prefer the old page over the pending URI.
+            const auto index = in_history ? content->webview_current_back_forward_index : 0;
+            orion::UpdateTabQuery query{
+                .id = content->id,
+                .uri = uri,
+                .session_state = {},
+                .back_forward_list_index = index,
+                .webkit_back_forward_list_index = index,
+                .merged_back_forward_list_length = content->back_forward_list_len,
+                .update_uri = true,
+                .update_session_state = true,
+                .update_back_forward_list_index = true,
+                .update_webkit_back_forward_list_index = true,
+                .update_merged_back_forward_list_length = true,
+            };
+            if (in_history) save_webkit_session(query, view);
+            global_core_api->update_tab(query, [](orion::Error err) {
+                VERIFY_LOG(err);
+            });
+        }
+        if (in_history) {
+            uri.clear();
+            select_webview_history_item(content);
+        }
+    } else if (content->current_widget) {
+        return;
+    }
+
+    auto* page = ADW_STATUS_PAGE(adw_status_page_new());
+    adw_status_page_set_icon_name(page, "dialog-warning-symbolic");
+    adw_status_page_set_title(page, _("This page stopped working"));
+    adw_status_page_set_description(page, reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT
+        ? _("This page used too much memory. Close other tabs, then reload the page.")
+        : _("The web process stopped unexpectedly. Reload the page to try again."));
+
+    auto* reload = gtk_button_new_with_mnemonic(_("_Reload Page"));
+    gtk_widget_set_halign(reload, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(reload, "suggested-action");
+    gtk_widget_add_css_class(reload, "pill");
+    g_signal_connect_object(reload, "clicked", G_CALLBACK(orion_webview_tab_content_reload), content, G_CONNECT_SWAPPED);
+    adw_status_page_set_child(page, reload);
+
+    orion_webview_tab_content_hide_reader_mode_webview(content);
+    gtk_widget_set_visible(GTK_WIDGET(content->content_webview), false);
+    content->current_widget = GTK_WIDGET(page);
+    gtk_widget_set_parent(content->current_widget, GTK_WIDGET(content));
+    orion_webview_tab_content_set_tab_title_internal(content, adw_status_page_get_title(page));
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_URI]);
 }
 
 //requires tab to have an up to date back forward list and corresponding indexes
@@ -1251,6 +1338,22 @@ orion_webview_tab_content_go_forward(OrionWebviewTabContent* content)
 #endif
 }
 
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+static void
+reload_webview(OrionWebviewTabContent* content, bool bypass_cache)
+{
+    auto* webview = content->content_webview;
+    if (!webview) return;
+    if (content->current_widget && !content->is_on_custom_widget && !content->cpp_data.uncommitted_uri.empty()) {
+        webkit_web_view_load_uri(webview, content->cpp_data.uncommitted_uri.c_str());
+    } else if (bypass_cache) {
+        webkit_web_view_reload_bypass_cache(webview);
+    } else {
+        webkit_web_view_reload(webview);
+    }
+}
+#endif
+
 void
 orion_webview_tab_content_reload(OrionWebviewTabContent* content)
 {
@@ -1293,9 +1396,8 @@ orion_webview_tab_content_reload(OrionWebviewTabContent* content)
             return;
         }
     }
-    else
-    {
-        webkit_web_view_reload(content->content_webview);
+    else {
+        reload_webview(content, false);
     }
 #endif
 }
@@ -3528,8 +3630,21 @@ on_webview_load_changed(WebKitWebView* self, WebKitLoadEvent event, gpointer use
     orion::log_verbose("on_webview_load_changed: tab_id=%lld event=%d", tab_id.value, event);
 
     if (event == WEBKIT_LOAD_STARTED) {
+        if (content->current_widget && !content->is_on_custom_widget) {
+            g_clear_pointer(&content->current_widget, gtk_widget_unparent);
+            gtk_widget_set_visible(GTK_WIDGET(self), true);
+        }
+        auto* list = webkit_web_view_get_back_forward_list(self);
+        const char* uri = webkit_web_view_get_uri(self);
+        if (uri && (content->is_on_custom_widget || !webkit_back_forward_list_get_current_item(list))) {
+            content->cpp_data.uncommitted_uri = uri;
+        } else {
+            content->cpp_data.uncommitted_uri.clear();
+        }
         content->current_page_resource_domains.clear();
         g_signal_emit(content, obj_signals[SIG_CURRENT_PAGE_RESOURCES_CHANGED], 0);
+    } else if (event == WEBKIT_LOAD_COMMITTED) {
+        content->cpp_data.uncommitted_uri.clear();
     }
 
     MainWindow* main_window = MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(content)));
@@ -3609,19 +3724,21 @@ on_webview_load_changed(WebKitWebView* self, WebKitLoadEvent event, gpointer use
                 history_query.website = filename;
             }
         }
-        //history_query.profile_id = main_window_get_current_profile_id(MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(user_data))));
-        history_query.visited_at = orion::UnixTimeUtc64(g_date_time_to_unix(g_date_time_new_now_utc()));
-        
-        global_core_api->get_tabs({content->id}, [query = std::move(history_query)](orion::GetTabsReply reply) mutable {
-            VERIFY_LOG(reply.err);
-            if(!reply.tabs.size()) return;
-            global_core_api->get_windows({reply.tabs.at(0).window_id}, [query = std::move(query)](orion::GetWindowsReply reply) mutable {
-                VERIFY_LOG(reply.err);
-                if(!reply.windows.size()) return;
-                query.profile_id = reply.windows.at(0).profile_id;
-                global_core_api->create_history_entry(query, [](orion::CreateHistoryEntryReply reply){VERIFY_LOG(reply.err);});
-            });
-        });
+        // Use the window that loaded this page, even if the tab moves before the setting arrives.
+        if (main_window_get_private_mode(main_window) == orion::PrivateMode::no &&
+            !webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(self))) {
+            auto profile_id = main_window_get_current_profile_id(main_window);
+            history_query.profile_id = profile_id;
+            history_query.visited_at = orion::UnixTimeUtc64(g_get_real_time() / G_USEC_PER_SEC);
+            global_core_api->get_setting(profile_id, orion::settings::privacy::disable_history,
+                [query = std::move(history_query)](orion::GetSettingReply<bool> reply) {
+                    VERIFY_LOG(reply.err);
+                    if (reply.value) return;
+                    global_core_api->create_history_entry(query, [](orion::CreateHistoryEntryReply reply) {
+                        VERIFY_LOG(reply.err);
+                    });
+                });
+        }
 
         //orion_webview_tab_content_set_tab_favicon(content, content->icon);
 
@@ -3961,10 +4078,7 @@ void
 orion_webview_tab_content_reload_bypass_cache(OrionWebviewTabContent* content)
 {
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
-    WebKitWebView* webview = ORION_WEBVIEW_TAB_CONTENT(content)->content_webview;
-    if (webview) {
-        webkit_web_view_reload_bypass_cache(webview);
-    }
+    reload_webview(content, true);
 #endif // defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 }
 
@@ -4122,6 +4236,14 @@ orion_webview_tab_content_get_uri(OrionWebviewTabContent* content)
         if (content->content_webview == nullptr) {
             orion::log_verbose("orion_webview_tab_content_get_uri: content_webview is null");
             return orion::Uri::parse_strict("");
+        }
+        if (content->current_widget) {
+            if (!content->cpp_data.uncommitted_uri.empty()) {
+                return orion::Uri::parse_strict(content->cpp_data.uncommitted_uri.c_str());
+            }
+            auto* list = webkit_web_view_get_back_forward_list(content->content_webview);
+            auto* item = webkit_back_forward_list_get_current_item(list);
+            return orion::Uri::parse_strict(item ? webkit_back_forward_list_item_get_uri(item) : "");
         }
         return orion::Uri::parse_strict(webkit_web_view_get_uri(content->content_webview));
     }
@@ -5269,7 +5391,7 @@ orion_webview_tab_content_measure(GtkWidget* widget, GtkOrientation orientation,
     int* min, int* nat, int* min_baseline, int* nat_baseline)
 {
     OrionWebviewTabContent* content = ORION_WEBVIEW_TAB_CONTENT(widget);
-    if(content->is_on_custom_widget)
+    if(content->current_widget)
     {
         gtk_widget_measure(GTK_WIDGET(content->current_widget),
             orientation, for_size, min, nat, min_baseline, nat_baseline);
@@ -5320,7 +5442,7 @@ orion_webview_tab_content_snapshot(GtkWidget* widget, GtkSnapshot* snapshot)
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
     if(content->reader_mode_upwards_coverage < 1.0f || content->anim_cb_id)
     {
-        if(content->is_on_custom_widget && content->current_widget)
+        if(content->current_widget)
         {
             gtk_widget_snapshot_child(widget, GTK_WIDGET(content->current_widget), snapshot);
         }
