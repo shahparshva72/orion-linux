@@ -1,8 +1,31 @@
-# Orion beta for Fedora 43 (x86_64)
+# Orion beta for Fedora 43 and 45 (x86_64)
 
 This beta uses Fedora's WebKitGTK and is intended for testing, not as a replacement for your daily browser.
 
-Update Fedora and install the runtime dependencies:
+## Install the RPM
+
+Run `rpm -E '%{fedora}'` to check your Fedora version, then download the matching RPM and its `.sha256` file from the same prerelease:
+
+| Fedora version | RPM filename ending |
+| --- | --- |
+| 43 | `.fc43.x86_64.rpm` |
+| 45 | `.fc45.x86_64.rpm` |
+
+Both RPMs are published in the same prerelease. They link to Fedora's system libraries and are not interchangeable. For example, on Fedora 45:
+
+```sh
+sha256sum -c ./orion-linux-*.fc45.x86_64.rpm.sha256
+sudo dnf install ./orion-linux-*.fc45.x86_64.rpm
+oriongtk
+```
+
+On Fedora 43, use the same commands with `fc43` instead of `fc45`. DNF installs the runtime dependencies. Orion is also available from the desktop app menu.
+
+For extension API testing with an RPM install, close Orion and run `oriongtk --debug`. Choose **Install from Disk…** in the extensions menu and select a test package from `/usr/share/orion-linux/extensions/`.
+
+## Fedora 43 tarball alternative
+
+The tarball is only for Fedora 43. Update Fedora and install the runtime dependencies:
 
 ```sh
 sudo dnf upgrade --refresh
