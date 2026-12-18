@@ -2297,8 +2297,6 @@ orion_webkit_webview_insecure_content_detected(WebKitWebView* web_view, WebKitIn
 
 //Start of webviews signal handlers
 
-//TODO Implement some error handler
-
 static void
 orion_webkit_webview_web_process_terminated(WebKitWebView* self, WebKitWebProcessTerminationReason reason)
 {
@@ -2310,6 +2308,15 @@ orion_webkit_webview_web_process_terminated(WebKitWebView* self, WebKitWebProces
         return;
     } else {
         orion::log_debug("orion_webkit_webview_web_process_terminated: reason=%d", reason);
+    }
+
+    auto* parent = gtk_widget_get_parent(GTK_WIDGET(self));
+    if (ORION_IS_WEBVIEW_TAB_CONTENT(parent)) {
+        auto* tab = ORION_WEBVIEW_TAB_CONTENT(parent);
+        if (orion_webview_tab_content_get_webview(tab) == self) {
+            orion_webview_tab_content_show_process_error(tab, reason);
+            return;
+        }
     }
 
     std::string title = _("Web process error occurred");

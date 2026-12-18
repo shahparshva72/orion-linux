@@ -66,6 +66,10 @@ namespace {
         //that operation gets discarded based on epoch mismatch and the newly received epoch forces a rerun
         std::string current_reader_epoch;
 
+        // WebKit clears its active URI on a crash. Before the first commit
+        // there is no back/forward item for Reload to use.
+        std::string initial_load_uri;
+
         uint find_total_matches = 0;
         uint find_current_match_index = 0;
         bool find_wrap_around = false;
@@ -145,7 +149,7 @@ struct _OrionWebviewTabContent
 
     std::vector<std::string> blocked_popup_urls;
 
-    GtkWidget* current_widget;
+    GtkWidget* current_widget; // A custom URI page or the temporary WebKit crash screen.
 
     gint width;
     gint height;
@@ -830,6 +834,34 @@ orion_webview_tab_content_show_webview(OrionWebviewTabContent* content)
     }
 }
 
+// Keep WebKit's current navigation and Back list intact. A native page also avoids
+// starting another web process until the user decides to reload or navigate.
+void
+orion_webview_tab_content_show_process_error(OrionWebviewTabContent* content, WebKitWebProcessTerminationReason reason)
+{
+    if (content->is_on_custom_widget || content->is_suspended || content->current_widget) return;
+
+    auto* page = ADW_STATUS_PAGE(adw_status_page_new());
+    adw_status_page_set_icon_name(page, "dialog-warning-symbolic");
+    adw_status_page_set_title(page, _("This page stopped working"));
+    adw_status_page_set_description(page, reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT
+        ? _("This page used too much memory. Close other tabs, then reload the page.")
+        : _("The web process stopped unexpectedly. Reload the page to try again."));
+
+    auto* reload = gtk_button_new_with_mnemonic(_("_Reload Page"));
+    gtk_widget_set_halign(reload, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(reload, "suggested-action");
+    gtk_widget_add_css_class(reload, "pill");
+    g_signal_connect_object(reload, "clicked", G_CALLBACK(orion_webview_tab_content_reload), content, G_CONNECT_SWAPPED);
+    adw_status_page_set_child(page, reload);
+
+    orion_webview_tab_content_hide_reader_mode_webview(content);
+    gtk_widget_set_visible(GTK_WIDGET(content->content_webview), false);
+    content->current_widget = GTK_WIDGET(page);
+    gtk_widget_set_parent(content->current_widget, GTK_WIDGET(content));
+    g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_URI]);
+}
+
 //requires tab to have an up to date back forward list and corresponding indexes
 static void
 orion_webview_tab_content_show_widget(OrionWebviewTabContent* content, GtkWidget* widget)
@@ -1293,8 +1325,9 @@ orion_webview_tab_content_reload(OrionWebviewTabContent* content)
             return;
         }
     }
-    else
-    {
+    else if (content->current_widget && !content->cpp_data.initial_load_uri.empty()) {
+        webkit_web_view_load_uri(content->content_webview, content->cpp_data.initial_load_uri.c_str());
+    } else {
         webkit_web_view_reload(content->content_webview);
     }
 #endif
@@ -3528,8 +3561,19 @@ on_webview_load_changed(WebKitWebView* self, WebKitLoadEvent event, gpointer use
     orion::log_verbose("on_webview_load_changed: tab_id=%lld event=%d", tab_id.value, event);
 
     if (event == WEBKIT_LOAD_STARTED) {
+        if (content->current_widget && !content->is_on_custom_widget) {
+            g_clear_pointer(&content->current_widget, gtk_widget_unparent);
+            gtk_widget_set_visible(GTK_WIDGET(self), true);
+        }
+        auto* list = webkit_web_view_get_back_forward_list(self);
+        const char* uri = webkit_web_view_get_uri(self);
+        if (uri && !webkit_back_forward_list_get_current_item(list)) {
+            content->cpp_data.initial_load_uri = uri;
+        }
         content->current_page_resource_domains.clear();
         g_signal_emit(content, obj_signals[SIG_CURRENT_PAGE_RESOURCES_CHANGED], 0);
+    } else if (event == WEBKIT_LOAD_COMMITTED) {
+        content->cpp_data.initial_load_uri.clear();
     }
 
     MainWindow* main_window = MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(content)));
@@ -4124,6 +4168,12 @@ orion_webview_tab_content_get_uri(OrionWebviewTabContent* content)
         if (content->content_webview == nullptr) {
             orion::log_verbose("orion_webview_tab_content_get_uri: content_webview is null");
             return orion::Uri::parse_strict("");
+        }
+        if (content->current_widget) {
+            auto* list = webkit_web_view_get_back_forward_list(content->content_webview);
+            auto* item = webkit_back_forward_list_get_current_item(list);
+            return orion::Uri::parse_strict(item ? webkit_back_forward_list_item_get_uri(item)
+                                                 : content->cpp_data.initial_load_uri.c_str());
         }
         return orion::Uri::parse_strict(webkit_web_view_get_uri(content->content_webview));
     }
@@ -5271,7 +5321,7 @@ orion_webview_tab_content_measure(GtkWidget* widget, GtkOrientation orientation,
     int* min, int* nat, int* min_baseline, int* nat_baseline)
 {
     OrionWebviewTabContent* content = ORION_WEBVIEW_TAB_CONTENT(widget);
-    if(content->is_on_custom_widget)
+    if(content->current_widget)
     {
         gtk_widget_measure(GTK_WIDGET(content->current_widget),
             orientation, for_size, min, nat, min_baseline, nat_baseline);
@@ -5322,7 +5372,7 @@ orion_webview_tab_content_snapshot(GtkWidget* widget, GtkSnapshot* snapshot)
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
     if(content->reader_mode_upwards_coverage < 1.0f || content->anim_cb_id)
     {
-        if(content->is_on_custom_widget && content->current_widget)
+        if(content->current_widget)
         {
             gtk_widget_snapshot_child(widget, GTK_WIDGET(content->current_widget), snapshot);
         }
