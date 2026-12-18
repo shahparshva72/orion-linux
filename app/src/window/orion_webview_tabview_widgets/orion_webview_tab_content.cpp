@@ -3609,19 +3609,21 @@ on_webview_load_changed(WebKitWebView* self, WebKitLoadEvent event, gpointer use
                 history_query.website = filename;
             }
         }
-        //history_query.profile_id = main_window_get_current_profile_id(MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(user_data))));
-        history_query.visited_at = orion::UnixTimeUtc64(g_date_time_to_unix(g_date_time_new_now_utc()));
-        
-        global_core_api->get_tabs({content->id}, [query = std::move(history_query)](orion::GetTabsReply reply) mutable {
-            VERIFY_LOG(reply.err);
-            if(!reply.tabs.size()) return;
-            global_core_api->get_windows({reply.tabs.at(0).window_id}, [query = std::move(query)](orion::GetWindowsReply reply) mutable {
-                VERIFY_LOG(reply.err);
-                if(!reply.windows.size()) return;
-                query.profile_id = reply.windows.at(0).profile_id;
-                global_core_api->create_history_entry(query, [](orion::CreateHistoryEntryReply reply){VERIFY_LOG(reply.err);});
-            });
-        });
+        // Use the window that loaded this page, even if the tab moves before the setting arrives.
+        if (main_window_get_private_mode(main_window) == orion::PrivateMode::no &&
+            !webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(self))) {
+            auto profile_id = main_window_get_current_profile_id(main_window);
+            history_query.profile_id = profile_id;
+            history_query.visited_at = orion::UnixTimeUtc64(g_get_real_time() / G_USEC_PER_SEC);
+            global_core_api->get_setting(profile_id, orion::settings::privacy::disable_history,
+                [query = std::move(history_query)](orion::GetSettingReply<bool> reply) {
+                    VERIFY_LOG(reply.err);
+                    if (reply.value) return;
+                    global_core_api->create_history_entry(query, [](orion::CreateHistoryEntryReply reply) {
+                        VERIFY_LOG(reply.err);
+                    });
+                });
+        }
 
         //orion_webview_tab_content_set_tab_favicon(content, content->icon);
 
