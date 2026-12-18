@@ -19,6 +19,13 @@ from pathlib import Path
 
 
 class StoragePage(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.submissions.append((self.path, body, self.headers["User-Agent"]))
+        self.send_response(303)
+        self.send_header("Location", "/private/receipt")
+        self.end_headers()
+
     def do_GET(self):
         if self.path.startswith("/observed/") or self.path == "/favicon.ico":
             self.send_response(204)
@@ -31,6 +38,14 @@ class StoragePage(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        if self.path == "/private/form":
+            self.wfile.write(b"""<!doctype html>
+                <form method="post" target="child" action="/private/submit">
+                    <input name="choice" value="orion test">
+                </form>
+                <script>document.forms[0].submit()</script>""")
+            return
+
         self.wfile.write(b"""<!doctype html><script>
             const [, mode, step] = location.pathname.split("/");
             const oldStorage = localStorage.getItem("marker") || "empty";
@@ -62,6 +77,7 @@ class PrivateBrowsingTest(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), StoragePage)
         self.addCleanup(server.server_close)
         self.observations = server.observations = queue.Queue()
+        self.submissions = server.submissions = []
         self.origin = f"http://127.0.0.1:{server.server_port}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
@@ -133,6 +149,34 @@ class PrivateBrowsingTest(unittest.TestCase):
             self.assertIn(self.origin + "/regular/write", history)
             self.assertFalse(any("/private/" in url for url in history), history)
             self.assertIsNone(db.execute("SELECT id FROM windows WHERE is_private").fetchone())
+
+    def test_private_popup_preserves_post_with_user_agent_override(self):
+        browser = self.launch(["oriongtk", self.origin + "/regular/write"])
+        self.expect_storage("regular/write", "empty")
+        self.regular, = self.windows()
+
+        # Allow popups and choose Firefox for this origin in the disposable profile.
+        site = "settings::website::specific::" + self.origin.removeprefix("http://")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executemany("""
+                INSERT OR REPLACE INTO settings(profile_id, key, value, type)
+                SELECT id, ?, ?, 'integer' FROM profiles WHERE is_default
+            """, [(site + "::popup_windows_default_setting", "1"), (site + "::user_agent", "4")])
+            db.commit()
+
+        opener = self.open_private("write", "empty")
+        self.activate(opener, "open-uri-in-current-tab", self.origin + "/private/form")
+        self.expect_storage("private/receipt", "private")
+        popup, = self.windows() - {self.regular, opener}
+        self.close_private(opener)
+        self.close_private(popup)
+        self.activate(self.regular, "close-current-window")
+        self.assertEqual(browser.wait(timeout=45), 0)
+        self.assertEqual(len(self.submissions), 1)
+        path, body, user_agent = self.submissions[0]
+        self.assertEqual(path, "/private/submit")
+        self.assertEqual(body, b"choice=orion+test")
+        self.assertIn("Firefox/", user_agent)
 
 
 if __name__ == "__main__":

@@ -781,13 +781,21 @@ apply_user_agent_and_continue(
         webkit_settings_set_user_agent(
             settings,
             wanted_ua.empty() ? k_default_user_agent : wanted_ua.c_str());
-        orion::log_debug("apply_user_agent_and_continue: UA changed, replaying navigation to %s",
-            uri_str.c_str());
-        webkit_policy_decision_ignore(decision_guard.get());
-        webkit_web_view_load_uri(webview, uri_str.c_str());
-        // decision_guard destructs at end of scope → g_object_unref
-    } else if (ua_nav_needs_password_scrape(nav_type)) {
-        // UA correct, user-initiated navigation — scrape credentials before allowing.
+        // load_uri starts a GET. Keep WebKit's original decision for form
+        // submissions so the request method and body survive a UA change.
+        auto* action = webkit_navigation_policy_decision_get_navigation_action(
+            WEBKIT_NAVIGATION_POLICY_DECISION(decision_guard.get()));
+        auto* request = webkit_navigation_action_get_request(action);
+        if (g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0) {
+            orion::log_debug("apply_user_agent_and_continue: UA changed, replaying navigation to %s",
+                uri_str.c_str());
+            webkit_policy_decision_ignore(decision_guard.get());
+            webkit_web_view_load_uri(webview, uri_str.c_str());
+            return;
+        }
+    }
+
+    if (ua_nav_needs_password_scrape(nav_type)) {
         // Add one ref so that on_scrape_username_password_finish can unref via defer,
         // and decision_guard can also unref at end of this scope.
         g_object_ref(decision_guard.get());
