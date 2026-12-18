@@ -5,12 +5,13 @@
 #include <gtk/gtk.h>
 #include <signal.h>
 #include <atomic>
-#include <string_view>
+#include <vector>
 
 #include "app.h"
 #include "app_downloader.h"
 #include "app_password_storage.h"
 #include "webextensions/webview_factory_host.h"
+#include "util/desktop_integration.h"
 #include "util/webkit_util.h"
 
 #include <core/core_api.h>
@@ -19,7 +20,6 @@
 #include <common/src/error.h>
 #include <common/src/file_system.h>
 #include <common/src/defer.h>
-#include <common/src/uri.h>
 
 struct IterationData {
     GMainContext* context;
@@ -49,14 +49,41 @@ iteration_cb(void* user_data)
 }
 
 static orion::Error
-init(int argc, char** argv, char** envp, int* exit_status)
+init(int argc, char** argv, int* exit_status)
 {
-    bool debug_mode = false;
-    for (int i = 1; i < argc; ++i) {
-        if (std::string_view(argv[i]) == "--debug") {
-            debug_mode = true;
-            break;
+    gboolean debug_mode = FALSE;
+    gboolean show_version = FALSE;
+    g_auto(GStrv) targets = nullptr;
+    GOptionEntry options[] = {
+        {"debug", 0, 0, G_OPTION_ARG_NONE, &debug_mode, _("Enable debug mode"), nullptr},
+        {"version", 0, 0, G_OPTION_ARG_NONE, &show_version, _("Print the browser and WebKit versions"), nullptr},
+        {G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &targets, nullptr, _("[URL or FILE…]")},
+        {}
+    };
+    g_autoptr(GOptionContext) option_context = g_option_context_new(nullptr);
+    g_option_context_add_main_entries(option_context, options, nullptr);
+    g_autoptr(GError) option_error = nullptr;
+    if (!g_option_context_parse(option_context, &argc, &argv, &option_error)) {
+        g_printerr("%s\n", option_error->message);
+        *exit_status = EXIT_FAILURE;
+        SUCCEED();
+    }
+    if (show_version) {
+        g_print("%s %s (WebKit %s)\n", APPLICATION_NAME, APPLICATION_VERSION, orion::webkit::get_webkit_version().c_str());
+        SUCCEED();
+    }
+
+    std::vector<std::string> uris;
+    for (auto target = targets; target && *target; ++target) {
+        if (auto uri = orion::desktop::launch_uri(*target)) {
+            uris.push_back(std::move(*uri));
+        } else {
+            g_printerr("%s\n", _("Expected an HTTP or HTTPS URL or a local file."));
         }
+    }
+    if (targets && targets[0] && uris.empty()) {
+        *exit_status = EXIT_FAILURE;
+        SUCCEED();
     }
 
 #ifndef NDEBUG
@@ -80,20 +107,6 @@ init(int argc, char** argv, char** envp, int* exit_status)
         orion::log_info("Debug mode: %s", debug_mode ? "true" : "false");
     }
     
-	orion::log_debug("CommandLine:");
-	for (int i = 0; i < argc; ++i) {
-		orion::log_debug("\t%s", argv[i]);
-	}
-	orion::log_debug("Environment:");
-	for (char** env = envp; *env != 0; ++env) {
-		orion::log_debug("\t%s", *env);
-	}
-
-#ifndef NDEBUG
-    // visually separate environment variables from the rest of the output
-    printf("------------------------------------------------------------------------------------------------------------------------\n");
-#endif
-
     // do not abort the program if SIGPIPE (broken pipe) signal is received
     signal(SIGPIPE, SIG_IGN);
 
@@ -169,8 +182,7 @@ init(int argc, char** argv, char** envp, int* exit_status)
 
     // We have to replace GLib's g_application_run(app, argc, argv) call with
     // our custom setup because we want to use our own run loop that controls
-    // the UI GLib loop. By default, GLib application does not need argc or
-    // argv parameters so there is no need to pass them to GLib at the moment.
+    // the UI GLib loop. Parse arguments locally and forward resolved URIs.
 
     // The issue is that g_application_run is the only method that unregisters
     // the application and which sets private is_registered flag to FALSE.
@@ -193,11 +205,18 @@ init(int argc, char** argv, char** envp, int* exit_status)
 
     if(g_application_get_is_remote(app))
     {
-        GVariant* args = g_variant_ref_sink(g_variant_new_strv(argv, argc));
-        defer([args]{ g_variant_unref(args); });
-
 #if NDEBUG
+        // Preserve the remote-activate argv convention, including argv[0].
+        std::vector<const char*> argsv{APPLICATION_COMMAND};
+        for (const auto& uri : uris) argsv.push_back(uri.c_str());
+        g_autoptr(GVariant) args = g_variant_ref_sink(g_variant_new_strv(argsv.data(), argsv.size()));
         g_action_group_activate_action(G_ACTION_GROUP(app), "remote-activate", args);
+        // Our custom run loop does not perform GApplication's normal exit flush.
+        if (!g_dbus_connection_flush_sync(g_application_get_dbus_connection(app), nullptr, &err)) {
+            orion::log_error("%s", err->message);
+            g_clear_error(&err);
+            *exit_status = EXIT_FAILURE;
+        }
 #else
         RAISE(orion::ErrorCode::assert, "attempted debug launch but another instance of the app was already running,\n"
             "close that to ensure you're interacting with a new instance");
@@ -220,7 +239,7 @@ init(int argc, char** argv, char** envp, int* exit_status)
 
         VERIFY(core_api->init());
         
-        orion_app_startup(ORION_APP(app));
+        orion_app_startup(ORION_APP(app), std::move(uris));
         // Emits "activate" signal
         g_application_activate(app);
 
@@ -305,10 +324,10 @@ check_object_leaks()
 }
 
 int
-main(int argc, char** argv, char** envp)
+main(int argc, char** argv)
 {
     int exit_status = 0;
-    orion::Error err = init(argc, argv, envp, &exit_status);
+    orion::Error err = init(argc, argv, &exit_status);
     if (err) {
         orion::log_error("unhandled error (%s): %s", err.code_name().c_str(), err.to_string().c_str());
         return EXIT_FAILURE;

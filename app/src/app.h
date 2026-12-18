@@ -60,7 +60,7 @@ G_DECLARE_FINAL_TYPE(OrionApp, orion_app, ORION, APP, AdwApplication)
 
 OrionApp* orion_app_new();
 void orion_app_quit();
-void orion_app_startup(OrionApp* self);
+void orion_app_startup(OrionApp* self, std::vector<std::string> uris);
 bool orion_app_is_running(OrionApp* app);
 bool orion_app_is_quitting(OrionApp* app);
 bool orion_app_preserve_windows_on_quit(OrionApp* app);

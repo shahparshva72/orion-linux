@@ -52,6 +52,7 @@
 
 const std::vector<std::string_view> webview_supported_mime_types {
     "text/html",
+    "application/xhtml+xml",
     "application/pdf",
     "application/json",
     "image/"
@@ -902,16 +903,17 @@ orion_webkit_webview_decide_policy_navigation(WebKitWebView* self, WebKitPolicyD
     }
 
     orion::ProfileId profile_id = orion_window_get_profile_id(win);
-    std::string domain = orion::Uri::parse_strict(new_uri).authority();
+    auto uri = orion::Uri::parse_strict(new_uri);
+    const auto& domain = uri.authority();
 
     if (domain.empty()) {
         // External app schemes — delegate to system via XDG portal,
         // subject to the per-site ExternalApps permission setting.
-        // Only explicitly-known schemes (not Scheme::unknown) are treated as external apps;
-        // unknown schemes (about:, javascript:, data:, …) are left to WebKit.
-        auto known = orion::Uri::parse_strict(new_uri).known_scheme();
-
-        if (known != orion::Uri::Scheme::unknown && known != orion::Uri::Scheme::empty)
+        // Leave local files to WebKit. Sending them back to the desktop can
+        // launch Orion again when it is the default HTML handler.
+        auto known = uri.known_scheme();
+        if (known != orion::Uri::Scheme::unknown && known != orion::Uri::Scheme::empty &&
+            known != orion::Uri::Scheme::file)
         {
             std::string website = orion::Uri::parse_strict(current_uri ? current_uri : "").authority();
 

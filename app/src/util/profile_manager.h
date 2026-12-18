@@ -16,8 +16,9 @@ enum class FocusMode { no, yes };
  * - Open a new tab group (if configured to start fresh)
  * 
  * @param profile_id The profile to open
+ * @param uris External links for the selected window, in launch order
  */
-void open(orion::ProfileId profile_id);
+void open(orion::ProfileId profile_id, std::vector<std::string> uris = {});
 
 /**
  * @brief Opens a profile from a snapshot

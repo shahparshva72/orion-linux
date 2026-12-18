@@ -471,10 +471,16 @@ snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
     {
         return;
     }
+    // A snapshot can finish before WebKit has committed the initial page.
+    // Keep the launch URI and saved history until the view has a real entry.
+    auto* history = webkit_web_view_get_back_forward_list(content->content_webview);
+    if (!content->is_on_custom_widget && !webkit_back_forward_list_get_current_item(history)) return;
+
     orion::UpdateTabQuery tab_query{};
     tab_query.id = content->id;
     tab_query.update_uri = true;
-    tab_query.uri = orion_webview_tab_content_get_uri(content).uri().c_str();
+    tab_query.uri = orion_webview_tab_content_get_uri(content).uri();
+    if (tab_query.uri.empty()) return;
     tab_query.update_name = true;
     tab_query.name = orion_webview_tab_content_get_title(content);
     tab_query.update_back_forward_list_index = true;
@@ -486,7 +492,7 @@ snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
     tab_query.update_snapshot_image = true;
     tab_query.snapshot_image = std::move(snapshot_data);
 
-    WebKitWebViewSessionState* state = webkit_web_view_get_session_state(content->content_webview);
+    g_autoptr(WebKitWebViewSessionState) state = webkit_web_view_get_session_state(content->content_webview);
     GBytes* buf = webkit_web_view_session_state_serialize(state);
     gsize len;
     uint8_t* start = static_cast<uint8_t*>(g_bytes_unref_to_data(buf, &len));
@@ -4267,12 +4273,13 @@ orion_webview_tab_content_apply_dto(OrionWebviewTabContent* content, orion::TabD
     unsigned long len = dto.session_state.size();
     if(len)
     {
-        GBytes* buf = g_bytes_new(dto.session_state.data(), len);
-        WebKitWebViewSessionState* state = webkit_web_view_session_state_new(buf);
-        webkit_web_view_restore_session_state(content->content_webview, state);
+        g_autoptr(GBytes) buf = g_bytes_new(dto.session_state.data(), len);
+        g_autoptr(WebKitWebViewSessionState) state = webkit_web_view_session_state_new(buf);
+        if (state) webkit_web_view_restore_session_state(content->content_webview, state);
         
-        // do not load the page if the tab is suspended
-        if (!content->is_suspended) {
+        WebKitBackForwardList* list = webkit_web_view_get_back_forward_list(content->content_webview);
+        bool has_page = webkit_back_forward_list_get_current_item(list) != nullptr;
+        if (!content->is_suspended && has_page) {
             webkit_web_view_reload(content->content_webview);
         }
 
@@ -4285,6 +4292,10 @@ orion_webview_tab_content_apply_dto(OrionWebviewTabContent* content, orion::TabD
         if(it == content->custom_uris_back_forward_list.cend())
         {
             content->is_on_custom_widget = false;
+            // Older sessions may contain a snapshot taken before the first navigation.
+            if (!content->is_suspended && !has_page && !dto.uri.empty()) {
+                webkit_web_view_load_uri(content->content_webview, dto.uri.c_str());
+            }
             g_object_notify_by_pspec(G_OBJECT(content), obj_properties[PROP_IS_READERABLE]);
             gtk_widget_queue_resize(GTK_WIDGET(content));
         }
@@ -4305,7 +4316,6 @@ orion_webview_tab_content_apply_dto(OrionWebviewTabContent* content, orion::TabD
                 }
             }
         }
-        WebKitBackForwardList* list = webkit_web_view_get_back_forward_list(content->content_webview);
         content->back_forward_list_len = webkit_back_forward_list_get_length(list) + content->custom_uris_back_forward_list.size();
     }
 
@@ -4686,7 +4696,6 @@ static void
 orion_webview_tab_content_dispose(GObject* gobject)
 {
     OrionWebviewTabContent* content = ORION_WEBVIEW_TAB_CONTENT(gobject);
-    G_OBJECT_CLASS(orion_webview_tab_content_parent_class)->dispose(gobject);
     if(content->icon)
     {
         g_clear_object(&content->icon);
@@ -4703,6 +4712,9 @@ orion_webview_tab_content_dispose(GObject* gobject)
     g_clear_pointer(&content->reader_background_type_watch, gtk_expression_watch_unwatch);
     g_clear_pointer(&content->reader_border_shadow_enabled_watch, gtk_expression_watch_unwatch);
     g_clear_pointer(&content->reader_document_width_watch, gtk_expression_watch_unwatch);
+
+    // Parent disposal can release the last reference to our expression watches.
+    G_OBJECT_CLASS(orion_webview_tab_content_parent_class)->dispose(gobject);
 }
 
 static void
