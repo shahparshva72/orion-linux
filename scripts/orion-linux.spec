@@ -8,6 +8,9 @@ License:        Apache-2.0 AND BSD-3-Clause AND MPL-2.0
 URL:            https://github.com/shahparshva72/orion-linux
 Source0:        orion-fedora%{fedora}-x86_64.tar.gz
 ExclusiveArch:  x86_64
+BuildRequires:  desktop-file-utils
+# GIO loads its TLS backend at runtime. On Fedora 43 this is a weak dependency of libsoup.
+Requires:       glib-networking%{?_isa}
 
 %description
 Orion Linux uses Fedora's WebKitGTK and includes Chrome and Firefox
@@ -32,8 +35,12 @@ for size in 16 32 64 128 256; do
         "%{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps/com.kagi.Orion.native.png"
 done
 
+%check
+desktop-file-validate "%{buildroot}%{_datadir}/applications/com.kagi.Orion.native.desktop"
+
 %files
 %license LICENSE NOTICE
+%doc README.md
 %{_bindir}/oriongtk
 %{_libdir}/orion-linux/
 %{_datadir}/orion-linux/

@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        fedora: [43, 45]
+        fedora: [43, 44, 45]
     container: fedora:${{ matrix.fedora }}
     timeout-minutes: 60
     env:
@@ -39,7 +39,7 @@ jobs:
             gtk4-devel libadwaita-devel webkitgtk6.0-devel libsecret-devel \
             python3 python3-gobject gettext fontconfig-devel pango-devel \
             libcurl-devel openssl-devel libpsl-devel re2-devel \
-            libjpeg-turbo-devel libwebp-devel bzip2-devel zlib-ng-compat-devel rpm-build
+            libjpeg-turbo-devel libwebp-devel bzip2-devel zlib-ng-compat-devel rpm-build desktop-file-utils
 
       - uses: actions/checkout@v6
         with:
@@ -113,8 +113,10 @@ jobs:
       - name: Publish GitHub prerelease
         run: |
           assets=(orion-fedora43-x86_64.tar.gz orion-fedora43-x86_64.tar.gz.sha256)
-          for package in *.fc43.x86_64.rpm *.fc45.x86_64.rpm; do
+          sha256sum -c orion-fedora43-x86_64.tar.gz.sha256
+          for package in *.fc43.x86_64.rpm *.fc44.x86_64.rpm *.fc45.x86_64.rpm; do
             [[ -f "$package" && -f "$package.sha256" ]]
+            sha256sum -c "$package.sha256"
             assets+=("$package" "$package.sha256")
           done
           if prerelease=$(gh release view --json isPrerelease --jq .isPrerelease -- "$TAG"); then
@@ -122,6 +124,6 @@ jobs:
             gh release upload --clobber "$TAG" "${assets[@]}"
           else
             gh release create "$TAG" "${assets[@]}" --verify-tag --prerelease \
-              --title "Orion $TAG (Fedora 43 and 45 x86_64)" \
-              --notes 'Install the .fc43.x86_64.rpm on Fedora 43 or the .fc45.x86_64.rpm on Fedora 45 with sudo dnf install ./<filename>. Launch Orion from the app menu or run oriongtk. The tarball is for Fedora 43 only.'
+              --title "Orion $TAG (Fedora 43, 44 and 45 x86_64)" \
+              --notes 'Run `rpm -E "%{fedora}"` and download the matching fc43, fc44 or fc45 RPM. Install it with `sudo dnf install ./<filename>`. Launch Orion from the app menu or run `oriongtk`. The tarball is for Fedora 43 only.'
           fi
