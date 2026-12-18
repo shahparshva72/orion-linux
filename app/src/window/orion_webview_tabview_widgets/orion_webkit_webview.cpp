@@ -1462,9 +1462,16 @@ orion_webkit_webview_load_changed(WebKitWebView* web_view, WebKitLoadEvent load_
         case WEBKIT_LOAD_REDIRECTED:
             //string = "redirected";
             break;
-        case WEBKIT_LOAD_STARTED:
-            //string = "started";
+        case WEBKIT_LOAD_STARTED: {
+            // Local text files usually have no encoding declaration. Restore WebKit's
+            // normal fallback when the same tab navigates back to a website.
+            const char* uri = webkit_web_view_get_uri(web_view);
+            auto* settings = webkit_web_view_get_settings(web_view);
+            auto* charset = g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "default-charset");
+            const bool local_file = uri && g_str_has_prefix(uri, "file:");
+            webkit_settings_set_default_charset(settings, local_file ? "UTF-8" : G_PARAM_SPEC_STRING(charset)->default_value);
             break;
+        }
     }
     // orion::log_verbose("load changed: %s", string.c_str());
 }

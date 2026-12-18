@@ -3597,8 +3597,18 @@ on_webview_load_changed(WebKitWebView* self, WebKitLoadEvent event, gpointer use
 
         orion::CreateHistoryEntryQuery history_query;
         history_query.address = uri_string;
-        const char* title = webkit_web_view_get_title(WEBKIT_WEB_VIEW(self));
-        if(title) history_query.website = title;
+        const char* title = webkit_web_view_get_title(self);
+        if (title && *title) {
+            history_query.website = title;
+        } else if (!content->is_on_custom_widget && uri.known_scheme() == orion::Uri::Scheme::file) {
+            // Plain text and other untitled files may never emit notify::title.
+            g_autofree char* path = g_uri_unescape_string(uri.path().c_str(), "/");
+            if (path) {
+                g_autofree char* filename = g_filename_display_basename(path);
+                orion_webview_tab_content_set_tab_title_internal(content, filename);
+                history_query.website = filename;
+            }
+        }
         //history_query.profile_id = main_window_get_current_profile_id(MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(user_data))));
         history_query.visited_at = orion::UnixTimeUtc64(g_date_time_to_unix(g_date_time_new_now_utc()));
         
