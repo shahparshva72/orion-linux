@@ -1285,6 +1285,20 @@ orion_app_window_added(GtkApplication* app, GtkWindow* window)
 }
 
 static void
+orion_app_window_removed(GtkApplication* app, GtkWindow* window)
+{
+    GTK_APPLICATION_CLASS(orion_app_parent_class)->window_removed(app, window);
+
+    // GTK 4.20's Wayland backend skips the parent D-Bus cleanup. GTK 4.22
+    // chains up correctly. Only consume GTK's export ID if it was left behind.
+    if (gtk_get_minor_version() != 20) return;
+    auto* connection = g_application_get_dbus_connection(G_APPLICATION(app));
+    if (!connection) return;
+    guint id = GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(window), "GtkApplicationImplDBus export id"));
+    if (id) g_dbus_connection_unexport_action_group(connection, id);
+}
+
+static void
 orion_app_setup_profile_observer(OrionApp* self)
 {
     orion::gtk::WeakRefWrapper self_weak(self);
@@ -1855,4 +1869,5 @@ orion_app_class_init(OrionAppClass* klass)
     G_APPLICATION_CLASS(klass)->dbus_register = orion_app_dbus_register;
     G_APPLICATION_CLASS(klass)->dbus_unregister = orion_app_dbus_unregister;
     GTK_APPLICATION_CLASS(klass)->window_added = orion_app_window_added;
+    GTK_APPLICATION_CLASS(klass)->window_removed = orion_app_window_removed;
 }
