@@ -847,6 +847,24 @@ orion_webview_tab_content_show_process_error(OrionWebviewTabContent* content, We
         g_clear_pointer(&content->current_widget, gtk_widget_unparent);
         content->is_on_custom_widget = false;
         content->next_load_finished_should_show_webview = false;
+
+        // Before the first commit there's no WebKit snapshot to replace the
+        // saved Start Page. Restore the pending address as a fresh navigation.
+        auto* view = content->content_webview;
+        const auto& uri = content->cpp_data.uncommitted_uri;
+        if (!uri.empty() && !webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(view)) &&
+            !webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(view))) {
+            orion::UpdateTabQuery query{
+                .id = content->id,
+                .uri = uri,
+                .back_forward_list_index = 0,
+                .update_uri = true,
+                .update_back_forward_list_index = true,
+            };
+            global_core_api->update_tab(query, [](orion::Error err) {
+                VERIFY_LOG(err);
+            });
+        }
     } else if (content->current_widget) {
         return;
     }
