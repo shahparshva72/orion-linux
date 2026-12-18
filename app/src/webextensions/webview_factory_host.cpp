@@ -677,6 +677,11 @@ WebExtensionWebViewFactoryImpl::sync_web_view_common(WebViewRef related_view)
     if(!profile_bridge) return nullptr;
     WebKitWebContext* context = sync_web_context();
     WebKitNetworkSession* network_session = sync_network_session();
+    // WebKitGTK 2.54.0–2.54.2 can abort a shared renderer on window close
+    // while destroying AcceleratedSurface's buffer timer. 2.54.3 moved that
+    // cleanup to the compositing thread. Check the runtime so upgrades take effect.
+    const bool needs_software_rendering = webkit_get_major_version() == 2 &&
+        webkit_get_minor_version() == 54 && webkit_get_micro_version() < 3;
     WebKitSettings* settings = webkit_settings_new_with_settings(
         "enable-write-console-messages-to-stdout", ENABLE_WRITE_CONSOLE_MESSAGES_TO_STDOUT,
         "enable-developer-extras", TRUE,
@@ -684,9 +689,9 @@ WebExtensionWebViewFactoryImpl::sync_web_view_common(WebViewRef related_view)
         //NOTE: specific known good user agent that avoids issues with cloudflare turnstile (https://www.scholarshipscanada.com/News/9/1415/Scholar-News) and also claude.ai
         //at time of writing, the "Ubuntu" substring seems to be freely replaceable while still passing these checks
         "user-agent", "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
-        // Disable hardware acceleration by default to avoid issues with GPU on for example `claude.ai` page.
-        // Note: We cannot disable hardware acceleration because Speedometer 3.0 test relies on it.
-        "hardware-acceleration-policy", WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
+        "hardware-acceleration-policy", needs_software_rendering
+            ? WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER
+            : WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
 
         // "enable-webaudio", TRUE,
         // "enable-media-stream", TRUE,
