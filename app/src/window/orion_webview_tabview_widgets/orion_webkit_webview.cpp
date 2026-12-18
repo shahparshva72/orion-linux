@@ -1099,6 +1099,13 @@ orion_webkit_webview_decide_policy_response(WebKitWebView* self, WebKitPolicyDec
 {
     WebKitResponsePolicyDecision* response_policy_decision = WEBKIT_RESPONSE_POLICY_DECISION(decision);
     WebKitURIResponse* response = webkit_response_policy_decision_get_response(response_policy_decision);
+    const char* uri = webkit_uri_response_get_uri(response);
+    // Let WebKit display supported local files, including plain text, before applying site download rules.
+    if (g_strcmp0(g_uri_peek_scheme(uri), "file") == 0 &&
+        webkit_response_policy_decision_is_mime_type_supported(response_policy_decision)) {
+        return FALSE;
+    }
+
     orion::log_verbose("%s", webkit_uri_response_get_mime_type(response));
     std::string mime_type = webkit_uri_response_get_mime_type(response);
 
@@ -1126,7 +1133,7 @@ orion_webkit_webview_decide_policy_response(WebKitWebView* self, WebKitPolicyDec
         }
 
         orion::ProfileId profile_id = orion_window_get_profile_id(win);
-        std::string website = orion::Uri::parse_strict(webkit_uri_response_get_uri(response)).authority();
+        std::string website = orion::Uri::parse_strict(uri).authority();
 
         g_object_ref(decision);
         auto decision_guard = std::shared_ptr<WebKitPolicyDecision>(
