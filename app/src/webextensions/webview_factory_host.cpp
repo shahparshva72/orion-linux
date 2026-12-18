@@ -584,37 +584,32 @@ WebExtensionWebViewFactoryImpl::apply_network_proxy_settings(
     return false;
 }
 
+static WebKitNetworkSession*
+create_network_session(orion::ProfileId profile_id, orion::PrivateMode private_mode)
+{
+    // A persistent network process can still write to the private cache during shutdown.
+    if (private_mode == orion::PrivateMode::yes) {
+        return webkit_network_session_new_ephemeral();
+    }
+
+    const auto parts = WebExtensionWebViewFactory::get_profile_path_parts(profile_id, private_mode);
+    const auto base = orion::str::join_strings(parts, G_DIR_SEPARATOR_S);
+    g_autofree char* data = g_build_filename(base.c_str(), "data", nullptr);
+    g_autofree char* cache = g_build_filename(base.c_str(), "cache", nullptr);
+    g_autofree char* cookies = g_build_filename(base.c_str(), "cookies.sqlite", nullptr);
+    auto* session = webkit_network_session_new(data, cache);
+    webkit_cookie_manager_set_persistent_storage(
+        webkit_network_session_get_cookie_manager(session), cookies, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
+    );
+    return session;
+}
+
 WebKitNetworkSession*
 WebExtensionWebViewFactoryImpl::sync_network_session()
 {
     if(!m_network_session) {
-        std::vector<std::string> base_path = WebExtensionWebViewFactory::get_profile_path_parts(
-            profile_id(),
-            private_mode()
-        );
-
-        std::vector<std::string> cookie_path = base_path;
-        cookie_path.push_back("cookies.sqlite");
-
-        std::vector<std::string> data_dir = base_path;
-        data_dir.push_back("data");
-
-        std::vector<std::string> cache_dir = base_path;
-        cache_dir.push_back("cache");
-
-        m_network_session.reset(
-            webkit_network_session_new(
-                orion::str::join_strings(data_dir, G_DIR_SEPARATOR_S).c_str(),
-                orion::str::join_strings(cache_dir, G_DIR_SEPARATOR_S).c_str()
-            )
-        );
-        WebKitCookieManager* cookie_manager = webkit_network_session_get_cookie_manager(m_network_session.get());
-        webkit_cookie_manager_set_persistent_storage(
-            cookie_manager,
-            orion::str::join_strings(cookie_path, G_DIR_SEPARATOR_S).c_str(),
-            WebKitCookiePersistentStorage::WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
-        );
-        orion::register_cookie_max_age_clamp(cookie_manager, profile_id());
+        m_network_session.reset(create_network_session(profile_id(), private_mode()));
+        orion::register_cookie_max_age_clamp(webkit_network_session_get_cookie_manager(m_network_session.get()), profile_id());
 
         WebKitWebsiteDataManager* website_data_manager = webkit_network_session_get_website_data_manager(m_network_session.get());
         webkit_website_data_manager_set_favicons_enabled(website_data_manager, TRUE);

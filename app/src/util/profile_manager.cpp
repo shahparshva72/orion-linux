@@ -576,7 +576,7 @@ quit(orion::ProfileId profile_id)
                 auto cleanup_cb = [profile_id,app_weak]{
                     // Always cleanup private data on app quit
                     orion::profile::cleanup_private_data(profile_id, [profile_id,app_weak](orion::Error err){
-                        VERIFY_LOG(err);
+                        if (err) LOG_ERROR(err);
 
                         auto app_strong = app_weak.lock();
                         if (!app_strong) return;
@@ -643,7 +643,7 @@ quit(orion::ProfileId profile_id)
                             // Always cleanup private data on app quit
                             orion::profile::cleanup_private_data(profile_id,
                             [profile_id,app_weak,done_cb=std::move(done_cb)](orion::Error err){
-                                VERIFY_LOG(err);
+                                if (err) LOG_ERROR(err);
 
                                 auto app_strong = app_weak.lock();
                                 if (!app_strong) return;

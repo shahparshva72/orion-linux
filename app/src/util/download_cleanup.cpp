@@ -14,7 +14,6 @@ cleanup_downloads(
     [profile_id,trigger,done_cb=std::move(done_cb)]
     (orion::GetSettingReply<orion::settings::RemoveDownloadItemsMode> reply){
         VERIFY_LOG_OR_DONE_CB(reply.err, done_cb);
-        orion::settings::RemoveDownloadItemsMode mode = reply.value;
         orion::Error err = MAKE_ERROR(ErrorCode::not_implemented, "cleanup_downloads: unhandled RemoveDownloadItemsMode");
 
         switch (reply.value) {
@@ -33,6 +32,7 @@ cleanup_downloads(
                         );
                         if (done_cb) done_cb(orion::Error::ok());
                     });
+                    return;
                 }
                 err = orion::Error::ok();
                 break;
@@ -54,6 +54,7 @@ cleanup_downloads(
                         }
                         if (done_cb) done_cb(orion::Error::ok());
                     });
+                    return;
                 }
                 err = orion::Error::ok();
                 break;

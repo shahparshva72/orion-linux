@@ -869,8 +869,7 @@ orion_app_get_profile_fns_for_quit_and_start(bool is_starting)
                 : orion::CleanupDownloadsTrigger::on_quit;
             orion::cleanup_downloads(profile_id, trigger, std::move(done_cb));
         },
-        // Delete all backend private data of each profile. This is a safety measure that should
-        // only be needed when the app was not closed gracefully.
+        // Older versions used a disk cache for private windows.
         [](orion::ProfileId profile_id, orion::ErrorFn done_cb){
             orion::profile::cleanup_private_data(profile_id, std::move(done_cb));
         },
@@ -994,7 +993,8 @@ orion_app_quit()
 
     orion_app_for_each_profile(orion_app_get_profile_fns_for_quit_and_start(false),
     [continue_quit=std::move(continue_quit)](orion::Error err){
-        VERIFY_LOG(err);
+        // Cleanup failures must not strand the main loop after the last window closes.
+        if (err) LOG_ERROR(err);
 
         global_core_api->get_default_profile_id([continue_quit](orion::GetDefaultProfileIdReply profile_reply){
             VERIFY_LOG(profile_reply.err);
@@ -1616,7 +1616,7 @@ orion_app_startup(OrionApp* self, std::vector<std::string> uris)
 
         orion_app_for_each_profile(orion_app_get_profile_fns_for_quit_and_start(true),
         [self,default_profile_id](orion::Error err){
-            VERIFY_LOG(err);
+            if (err) LOG_ERROR(err);
             auto pending = std::exchange(self->cpp_data.startup_uris, std::nullopt);
             orion::profile::open(default_profile_id, std::move(pending).value_or(std::vector<std::string>{}));
         });

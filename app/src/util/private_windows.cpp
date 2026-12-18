@@ -37,9 +37,7 @@ cleanup_private_webkit_cache_data(orion::ProfileId profile_id)
     SUCCEED();
 }
 
-// Asynchronously deletes all file system data associated with all private windows in the specified
-// profile (in ~/.cache subdirectory), eg., cookies, webview cache, filter lists etc.
-// Also deletes all private filter lists from ProfilesDb.
+// Remove disk data left by versions that created persistent private WebKit sessions.
 void
 cleanup_private_data(orion::ProfileId profile_id, orion::Cb<Error> cb)
 {
