@@ -64,6 +64,7 @@ void orion_webview_tab_view_load_from_backend(
 );
 
 void orion_webview_tab_view_new_tab(OrionWebviewTabView* view);
+bool orion_webview_tab_view_is_loaded(OrionWebviewTabView* view);
 
 struct OrionWebviewTabViewNewTabOptions {
     bool focus_address_entry = false;
@@ -72,6 +73,8 @@ struct OrionWebviewTabViewNewTabOptions {
     bool ignore_when_opening_setting = false;
     // If true, then ignore "Open new tab next to current tab" setting and always open the tab next to the current one
     bool force_open_next_to_current = false;
+    // Append batches in request order, avoiding duplicate insertion positions.
+    bool append = false;
 };
 
 void orion_webview_tab_view_new_tab_with_uri(

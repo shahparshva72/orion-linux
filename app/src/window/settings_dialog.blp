@@ -450,7 +450,6 @@ template $SettingsDialog: Adw.Dialog {
                 }
                 hexpand:true;
                 DropDown openExternalLinksDropDown {
-                  sensitive: false; // TODO: implement this
                   hexpand:true;
                   model: StringList {
                     strings [
@@ -591,7 +590,7 @@ template $SettingsDialog: Adw.Dialog {
             }
 
 
-            Box box19{
+            Box default_browser_box {
               visible: false;
               layout {
                 row:1;
@@ -600,11 +599,7 @@ template $SettingsDialog: Adw.Dialog {
               halign: center;
               margin-bottom:25;
 
-              // From Flatpak app, the default browser app cannot be set. That is probably why Flatpak versions of
-              // Firefox and Chromium does not show the option to set default browser in their settings.
-              Label {
-                label:_("Orion is not your default browser.");
-              }
+              Label default_browser_label {}
               Button set_default_browser_button {
                 margin-start:20;
                 label:_("Set Default");

@@ -1,8 +1,11 @@
 [Desktop Entry]
 Comment=${APPLICATION_SUMMARY}
-Exec=${APPLICATION_COMMAND}
+Exec=${APPLICATION_COMMAND} %U
+GenericName=Web Browser
 Icon=${APPLICATION_ID}
 Name=${APPLICATION_NAME}
+StartupNotify=true
 Terminal=false
 Type=Application
 Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;

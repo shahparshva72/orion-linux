@@ -18,6 +18,7 @@
 #include "settings_dialog.h"
 
 #include "util/settings_util.h"
+#include "util/desktop_integration.h"
 
 #include "filter_lists_dialog.h"
 #include "manage_search_engines_dialog.h"
@@ -43,6 +44,10 @@ struct _SettingsDialog
 	AdwDialog parent;
 
     GtkStack* stack;
+    GtkBox* default_browser_box;
+    GtkLabel* default_browser_label;
+    GtkButton* set_default_browser_button;
+    GAppInfoMonitor* app_info_monitor;
     GtkButton* manage_filter_lists_button;
     GtkPopover* password_provider_help_popover;
     GtkListBox* websites_settings_sidebar_list_box;
@@ -1423,10 +1428,34 @@ on_websites_settings_sidebar_row_selected(GtkListBox* sidebar, GtkListBoxRow* ro
 }
 
 static void
+refresh_default_browser(SettingsDialog* self)
+{
+    auto status = orion::desktop::browser_status();
+    bool current = status == orion::desktop::BrowserStatus::current;
+    gtk_widget_set_visible(GTK_WIDGET(self->default_browser_box), status != orion::desktop::BrowserStatus::unavailable);
+    gtk_label_set_text(self->default_browser_label, current
+        ? _("Orion is your default browser.") : _("Orion is not your default browser."));
+    gtk_widget_set_visible(GTK_WIDGET(self->set_default_browser_button), !current);
+}
+
+static void
+on_set_default_browser_clicked(GtkButton* button, SettingsDialog* self)
+{
+    g_autoptr(GError) error = nullptr;
+    if (!orion::desktop::set_default_browser(&error)) {
+        auto* dialog = adw_alert_dialog_new(_("Could not set Orion as your default browser"), error->message);
+        adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", _("Close"));
+        adw_dialog_present(dialog, GTK_WIDGET(self));
+    }
+    refresh_default_browser(self);
+}
+
+static void
 settings_dialog_finalize(GObject* object)
 {
     SettingsDialog* self = SETTINGS_DIALOG(object);
 
+    g_clear_object(&self->app_info_monitor);
     std::destroy_at(&self->filter_lists_observer_id);
     std::destroy_at(&self->filter_lists_sync_observer_id);
     std::destroy_at(&self->websites_settings_observer_id);
@@ -1446,6 +1475,11 @@ settings_dialog_init(SettingsDialog* win)
 	gtk_widget_init_template(GTK_WIDGET(win));
 
     settings_dialog_configure_configured_websites_list_view(win);
+
+    refresh_default_browser(win);
+    win->app_info_monitor = g_app_info_monitor_get();
+    g_signal_connect_object(win->app_info_monitor, "changed", G_CALLBACK(refresh_default_browser), win, G_CONNECT_SWAPPED);
+    g_signal_connect(win->set_default_browser_button, "clicked", G_CALLBACK(on_set_default_browser_clicked), win);
 
     g_signal_connect(win, "destroy", G_CALLBACK(on_destroy), NULL);
     g_signal_connect(win->manage_filter_lists_button, "clicked", G_CALLBACK(on_manage_filter_lists_button_clicked), win);
@@ -1479,6 +1513,9 @@ settings_dialog_class_init(SettingsDialogClass* klass)
 
 	gtk_widget_class_bind_template_child(widget_class, SettingsDialog, manage_filter_lists_button);
     gtk_widget_class_bind_template_child(widget_class, SettingsDialog, stack);
+    gtk_widget_class_bind_template_child(widget_class, SettingsDialog, default_browser_box);
+    gtk_widget_class_bind_template_child(widget_class, SettingsDialog, default_browser_label);
+    gtk_widget_class_bind_template_child(widget_class, SettingsDialog, set_default_browser_button);
     gtk_widget_class_bind_template_child(widget_class, SettingsDialog, websites_settings_sidebar_list_box);
     gtk_widget_class_bind_template_child(widget_class, SettingsDialog, websites_default_settings_stack);
     gtk_widget_class_bind_template_child(widget_class, SettingsDialog, configured_websites_list_view);

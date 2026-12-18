@@ -55,6 +55,7 @@ MainWindow* main_window_new(
 
 SaveWindowPopover* main_window_on_save_window(MainWindow* win);
 OrionWebviewTabView* main_window_get_webview_tab_view(MainWindow* win);
+void main_window_open_uris(MainWindow* win, const std::vector<std::string>& uris);
 Sidebar* main_window_get_sidebar(MainWindow* win);
 AdwOverlaySplitView* main_window_get_js_sidebar_split_view(MainWindow* win);
 TabBar* main_window_get_tab_bar(MainWindow* win);

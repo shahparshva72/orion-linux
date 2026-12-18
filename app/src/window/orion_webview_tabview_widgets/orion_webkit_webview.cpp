@@ -52,6 +52,7 @@
 
 const std::vector<std::string_view> webview_supported_mime_types {
     "text/html",
+    "application/xhtml+xml",
     "application/pdf",
     "application/json",
     "image/"
@@ -889,6 +890,13 @@ orion_webkit_webview_decide_policy_navigation(WebKitWebView* self, WebKitPolicyD
         return TRUE;
     }
 
+    // Use the destination before WebKit starts the load. For links followed from a
+    // file, the view's active URI can still point to that file at LOAD_STARTED.
+    auto* settings = webkit_web_view_get_settings(self);
+    auto* charset = g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "default-charset");
+    const bool local_file = new_uri && g_str_has_prefix(new_uri, "file:");
+    webkit_settings_set_default_charset(settings, local_file ? "UTF-8" : G_PARAM_SPEC_STRING(charset)->default_value);
+
     // Asynchronously resolve the per-site user agent from settings, then either replay
     // the navigation with the new UA or proceed with the password scrape.
     // The decision ref is managed by decision_guard (shared_ptr with g_object_unref deleter)
@@ -902,16 +910,17 @@ orion_webkit_webview_decide_policy_navigation(WebKitWebView* self, WebKitPolicyD
     }
 
     orion::ProfileId profile_id = orion_window_get_profile_id(win);
-    std::string domain = orion::Uri::parse_strict(new_uri).authority();
+    auto uri = orion::Uri::parse_strict(new_uri);
+    const auto& domain = uri.authority();
 
     if (domain.empty()) {
         // External app schemes — delegate to system via XDG portal,
         // subject to the per-site ExternalApps permission setting.
-        // Only explicitly-known schemes (not Scheme::unknown) are treated as external apps;
-        // unknown schemes (about:, javascript:, data:, …) are left to WebKit.
-        auto known = orion::Uri::parse_strict(new_uri).known_scheme();
-
-        if (known != orion::Uri::Scheme::unknown && known != orion::Uri::Scheme::empty)
+        // Leave local files to WebKit. Sending them back to the desktop can
+        // launch Orion again when it is the default HTML handler.
+        auto known = uri.known_scheme();
+        if (known != orion::Uri::Scheme::unknown && known != orion::Uri::Scheme::empty &&
+            known != orion::Uri::Scheme::file)
         {
             std::string website = orion::Uri::parse_strict(current_uri ? current_uri : "").authority();
 
@@ -1097,6 +1106,13 @@ orion_webkit_webview_decide_policy_response(WebKitWebView* self, WebKitPolicyDec
 {
     WebKitResponsePolicyDecision* response_policy_decision = WEBKIT_RESPONSE_POLICY_DECISION(decision);
     WebKitURIResponse* response = webkit_response_policy_decision_get_response(response_policy_decision);
+    const char* uri = webkit_uri_response_get_uri(response);
+    // Let WebKit display supported local files, including plain text, before applying site download rules.
+    if (g_strcmp0(g_uri_peek_scheme(uri), "file") == 0 &&
+        webkit_response_policy_decision_is_mime_type_supported(response_policy_decision)) {
+        return FALSE;
+    }
+
     orion::log_verbose("%s", webkit_uri_response_get_mime_type(response));
     std::string mime_type = webkit_uri_response_get_mime_type(response);
 
@@ -1124,7 +1140,7 @@ orion_webkit_webview_decide_policy_response(WebKitWebView* self, WebKitPolicyDec
         }
 
         orion::ProfileId profile_id = orion_window_get_profile_id(win);
-        std::string website = orion::Uri::parse_strict(webkit_uri_response_get_uri(response)).authority();
+        std::string website = orion::Uri::parse_strict(uri).authority();
 
         g_object_ref(decision);
         auto decision_guard = std::shared_ptr<WebKitPolicyDecision>(

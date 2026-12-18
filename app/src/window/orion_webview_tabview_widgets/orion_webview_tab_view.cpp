@@ -1083,10 +1083,11 @@ orion_webview_tab_view_insert_page(OrionWebviewTabView* view, const orion::TabDt
             OrionApp* app = ORION_APP(g_application_get_default());
             OrionWebviewTabContent* content = orion_app_get_shared_tab(app, tab.id);
 
-            bool window_is_active = gtk_window_is_active(GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(container))));
+            auto* root = gtk_widget_get_root(GTK_WIDGET(container));
+            if (!root) return;
             if(content)
             {
-                if(window_is_active)
+                if(gtk_window_is_active(GTK_WINDOW(root)))
                 {
                     orion_webview_tab_container_set_child_content(container, content);
                 }
@@ -1096,10 +1097,9 @@ orion_webview_tab_view_insert_page(OrionWebviewTabView* view, const orion::TabDt
                 content = g_object_ref_sink(orion_webview_tab_content_new_from_dto(tab, reply.entries));
                 defer([content]{ g_object_unref(content); });
                 orion_app_add_shared_pinned_tab(app, content);
-                if(window_is_active)
-                {
-                    orion_webview_tab_container_set_child_content(container, content);
-                }
+                // A compositor may decline focus when another process opens a
+                // link. New content needs a parent to start loading regardless.
+                orion_webview_tab_container_set_child_content(container, content);
             }
         });
     }
@@ -1172,6 +1172,12 @@ orion_webview_tab_view_reorder_page(OrionWebviewTabView* view, AdwTabPage* page,
     orion::log_verbose("orion_webview_tab_view_reorder_page: attempted reordering page with id %ld to pos %i", orion_webview_tab_container_get_id(container).value, pos<old_pos?pos:pos-1);
 }
 
+bool
+orion_webview_tab_view_is_loaded(OrionWebviewTabView* view)
+{
+    return view->cpp_data.tabs_change_observer.has_value();
+}
+
 void
 orion_webview_tab_view_new_tab_with_uri(
     OrionWebviewTabView* view, const char* uri, const OrionWebviewTabViewNewTabOptions& options)
@@ -1215,7 +1221,7 @@ orion_webview_tab_view_new_tab_with_uri(
 
     bool force_open_next_to_current = options.force_open_next_to_current;
 
-    if (open_new_tab_next_to_current_tab || force_open_next_to_current) {
+    if (!options.append && (open_new_tab_next_to_current_tab || force_open_next_to_current)) {
         if(show_nested_vertical_tabs)
         {
             query.parent_tab_id = orion_webview_tab_container_get_parent_id(selected_container);

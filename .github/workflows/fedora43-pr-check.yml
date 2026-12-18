@@ -1,5 +1,5 @@
 ---
-name: Fedora 43 Core Build
+name: Fedora 43 Browser Build
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: fedora:43
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       LANG: C.UTF-8
@@ -23,34 +23,46 @@ jobs:
     - name: Install dependencies
       run: |
         dnf install -y gcc-c++ make cmake ninja-build pkgconf-pkg-config \
-          autoconf automake libtool \
-          gtk4-devel libadwaita-devel libsecret-devel \
-          python3 python3-gobject golang git ruby gperf unifdef gettext \
-          gobject-introspection-devel gi-docgen cairo-devel fontconfig-devel pango-devel \
-          libcurl-devel openssl-devel libgcrypt-devel libtasn1-devel libxml2-devel \
-          sqlite-devel libsoup3-devel libpsl-devel re2-devel \
-          libxslt-devel libdrm-devel mesa-libgbm-devel woff2-devel libmanette-devel \
-          flite-devel enchant2-devel libjxl-devel hyphen-devel libavif-devel \
-          systemd-devel libseccomp-devel gstreamer1-devel \
-          gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel \
+          git ca-certificates tar gzip autoconf automake libtool zip unzip \
+          gtk4-devel libadwaita-devel webkitgtk6.0-devel libsecret-devel \
+          python3 python3-gobject gettext fontconfig-devel pango-devel \
+          libcurl-devel openssl-devel libpsl-devel re2-devel \
           libjpeg-turbo-devel libwebp-devel bzip2-devel zlib-ng-compat-devel \
-          wayland-devel wayland-protocols-devel \
-          zip unzip tar
+          desktop-file-utils glib-networking
 
     - uses: actions/checkout@v6
       with:
         persist-credentials: false
+
+    - name: Test desktop launch arguments and browser registration
+      run: |
+        for flatpak in 0 1; do
+          g++ -std=c++20 -Wall -Wextra -Werror -Iapp/src -DAPPLICATION_ID='"org.example.OrionTest"' \
+            -DFLATPAK_BUILD="$flatpak" app/src/util/desktop_integration.cpp app/src/test/desktop_integration_test.cpp \
+            $(pkg-config --cflags --libs gio-unix-2.0) -o desktop-integration-test
+          ./desktop-integration-test
+        done
 
     - name: Check out submodules except WebKit
       run: >-
         git -c safe.directory="$GITHUB_WORKSPACE" -c submodule.third_party/WebKit.update=none
         submodule update --init --recursive --depth 1
 
-    - name: Configure core module
+    - name: Configure Orion with Fedora's WebKitGTK
       run: >-
-        cmake -S app/src/core_module -B build/fedora43-core -G Ninja
-        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install/fedora43-core"
-        -DORION_COMMON_USE_GLIB=ON
+        cmake -S . -B build/fedora43-beta -G Ninja
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install/fedora43-beta"
+        -DCMAKE_INSTALL_LIBDIR=lib64 -DORION_COMMON_USE_GLIB=ON
+        -DENABLE_WEBKIT=ON -DORION_USE_SYSTEM_WEBKIT=ON
 
-    - name: Build core and sync
-      run: cmake --build build/fedora43-core --target orion_core orion_sync
+    - name: Build and install the browser, core and sync
+      run: |
+        cmake --build build/fedora43-beta --target oriongtk orion_core orion_sync
+        cmake --install build/fedora43-beta
+
+    - name: Check installed desktop entry and headless startup
+      working-directory: install/fedora43-beta
+      run: |
+        desktop-file-validate share/applications/com.kagi.Orion.native.desktop
+        bin/oriongtk --version | grep -E 'WebKit [0-9]+\.[0-9]+\.[0-9]+'
+        bin/oriongtk --help

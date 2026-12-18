@@ -163,6 +163,7 @@ namespace //force internal linkage to avoid potential ODR violations
         std::string current_website;
 
         std::unique_ptr<MainWindowNewFromBackendCb> done_cb;
+        std::vector<std::string> pending_uris;
     };
 }
 
@@ -3926,6 +3927,35 @@ main_window_set_settings_dialog_open(MainWindow* self, gboolean open)
     }
 }
 
+static void
+open_pending_uris(MainWindow* win)
+{
+    auto& uris = win->wrapper.pending_uris;
+    if (uris.empty()) return;
+    auto* view = main_window_get_webview_tab_view(win);
+    // The window is registered before its tab view has subscribed to backend
+    // changes. Creating tabs in that interval can leave them invisible.
+    if (!view || !orion_webview_tab_view_is_loaded(view)) return;
+
+    for (size_t i = 0; i < uris.size(); ++i) {
+        orion_webview_tab_view_new_tab_with_uri(view, uris[i].c_str(), {
+            .autoselect = i + 1 == uris.size(),
+            .ignore_when_opening_setting = true,
+            .append = true,
+        });
+    }
+    uris.clear();
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+void
+main_window_open_uris(MainWindow* win, const std::vector<std::string>& uris)
+{
+    auto& pending = win->wrapper.pending_uris;
+    pending.insert(pending.end(), uris.begin(), uris.end());
+    open_pending_uris(win);
+}
+
 // Called when switching between Tab Groups (saved windows) in-place (in the same main window).
 // Note that it hides the old tab view and shows the new one, it does not destroy anything,
 // so "unmap" signal is emitted for the old tab view. In this mode, the old tab views still
@@ -3985,36 +4015,23 @@ main_window_set_current_tab_view_by_window_id(MainWindow* self, orion::WindowId 
     main_window_set_actual_tab_view(self, tab_view);
 
     if (creating_new && load_from_backend) {
-        // load the new tab view from backend
-        if(self->wrapper.done_cb)
-        {
-            orion::gtk::WeakRefWrapper self_weak(self);
-
-            auto* cb_ptr = self->wrapper.done_cb.release();
-            auto handler = [self_weak, cb = std::move(*cb_ptr)](void*){
-                auto self_strong = self_weak.lock();
-                if(self_strong) cb(MAIN_WINDOW(self_strong.get()));
-            };
-            delete cb_ptr;
-
-            orion_webview_tab_view_load_from_backend(
-                tab_view,
-                window_id,
-                main_window_get_current_profile_id(self),
-                std::move(handler),
-                NULL
-            );
+        MainWindowNewFromBackendCb cb;
+        if (self->wrapper.done_cb) {
+            cb = std::move(*self->wrapper.done_cb);
+            self->wrapper.done_cb.reset();
         }
-        else
-        {
-            orion_webview_tab_view_load_from_backend(
-                tab_view,
-                window_id,
-                main_window_get_current_profile_id(self),
-                NULL,
-                NULL
-            );
-        }
+        orion::gtk::WeakRefWrapper self_weak(self);
+        orion_webview_tab_view_load_from_backend(
+            tab_view, window_id, main_window_get_current_profile_id(self),
+            [self_weak, cb = std::move(cb)](void*) {
+                auto strong = self_weak.lock();
+                if (!strong) return;
+                auto* win = MAIN_WINDOW(strong.get());
+                if (cb) cb(win);
+                open_pending_uris(win);
+            });
+    } else {
+        open_pending_uris(self);
     }
 
     if(self->tab_bar)

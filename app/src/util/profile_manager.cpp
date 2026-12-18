@@ -8,6 +8,7 @@
 #include <common/src/log.h>
 #include <glib/gi18n.h>
 #include <format>
+#include <utility>
 #include "global_core_api.h"
 #include "util/private_windows.h"
 
@@ -25,6 +26,7 @@ namespace {
         bool preserve_windows_on_quit = false;
         orion::settings::AppOpensWith app_opens_with = orion::settings::AppOpensWith::not_set;
         orion::ObserverId windows_change_observer_id{};
+        std::optional<std::vector<std::string>> opening_uris;
     };
     
     std::map<orion::ProfileId, ProfileState> profile_states;
@@ -150,6 +152,11 @@ open_window(::orion::ProfileId profile_id, ::orion::WindowId window_id, PrivateM
 
     MainWindow* win = main_window_new(app, profile_id, window_id, private_mode);
     gtk_window_present(GTK_WINDOW(win));
+
+    // Restore presents the selected window first. Consume a launch only once,
+    // even if the session contains several windows.
+    auto uris = std::exchange(profile_states[profile_id].opening_uris, std::nullopt);
+    if (uris && !uris->empty()) main_window_open_uris(win, *uris);
 }
 
 void
@@ -354,6 +361,22 @@ register_window_change_observer(orion::ProfileId profile_id)
     );
 }
 
+static void
+open_initial_window(ProfileId profile_id, AppOpensWith opens_with)
+{
+    auto mode = opens_with == AppOpensWith::new_private_window ? PrivateMode::yes : PrivateMode::no;
+    auto& uris = profile_states[profile_id].opening_uris;
+    if (!uris || uris->empty()) {
+        open_new_window(profile_id, FocusMode::no, mode);
+        return;
+    }
+
+    // A fresh window uses the first URI in place of the Start Page.
+    auto first = std::move(uris->front());
+    uris->erase(uris->begin());
+    open_new_window_with_uri(profile_id, FocusMode::no, mode, first);
+}
+
 // Cleanup all private windows on startup and quit if app_opens_with is one of:
 // - all_non_private_windows_from_last_session
 // - new_window
@@ -375,11 +398,7 @@ open_impl(orion::ProfileId profile_id, bool from_snapshot)
             // Clean up backend: delete unsaved tab groups (both private and non-private)
             // and reset has_ui_window flags
             cleanup_backend_windows(profile_id, opens_with, [profile_id,opens_with]{
-                PrivateMode private_mode = PrivateMode::no;
-                if (opens_with == AppOpensWith::new_private_window) {
-                    private_mode = PrivateMode::yes;
-                }
-                open_new_window(profile_id, FocusMode::no, private_mode);
+                open_initial_window(profile_id, opens_with);
             });
             return;
         }
@@ -418,7 +437,6 @@ open_impl(orion::ProfileId profile_id, bool from_snapshot)
 
                         auto app_strong = app_weak.lock();
                         if (!app_strong) return;
-                        GApplication* app = G_APPLICATION(app_strong.get());
                         
                         // Find and show all windows that have a UI window
                         std::vector<orion::WindowDto> owning_windows;
@@ -444,8 +462,7 @@ open_impl(orion::ProfileId profile_id, bool from_snapshot)
                                 orion::PrivateMode private_mode = window.is_private
                                     ? orion::PrivateMode::yes
                                     : orion::PrivateMode::no;
-                                MainWindow* win = main_window_new_from_backend(app, profile_id, window.id, private_mode);
-                                gtk_window_present(GTK_WINDOW(win));
+                                open_window(profile_id, window.id, private_mode);
                             }
                         } else {
                             // No windows with a UI window
@@ -454,15 +471,10 @@ open_impl(orion::ProfileId profile_id, bool from_snapshot)
                                 orion::PrivateMode private_mode = selected_window.is_private
                                     ? orion::PrivateMode::yes
                                     : orion::PrivateMode::no;
-                                MainWindow* win = main_window_new_from_backend(app, profile_id, window_id, private_mode);
-                                gtk_window_present(GTK_WINDOW(win));
+                                open_window(profile_id, window_id, private_mode);
                             } else {
                                 // No selected window or the selected window does not exist
-                                PrivateMode private_mode = PrivateMode::no;
-                                if (opens_with == AppOpensWith::new_private_window) {
-                                    private_mode = PrivateMode::yes;
-                                }
-                                open_new_window(profile_id, FocusMode::no, private_mode);
+                                open_initial_window(profile_id, opens_with);
                             }
                         }
                     });
@@ -482,9 +494,15 @@ open_impl(orion::ProfileId profile_id, bool from_snapshot)
 }
 
 void
-open(orion::ProfileId profile_id)
+open(orion::ProfileId profile_id, std::vector<std::string> uris)
 {
     orion::log_verbose("profile::open: profile_id=%lld", profile_id.value);
+    auto& pending = profile_states[profile_id].opening_uris;
+    if (pending) {
+        pending->insert(pending->end(), uris.begin(), uris.end());
+        return;
+    }
+    pending = std::move(uris);
     open_impl(profile_id, false);
 }
 

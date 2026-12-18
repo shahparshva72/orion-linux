@@ -30,7 +30,7 @@ The tarball is only for Fedora 43. Update Fedora and install the runtime depende
 ```sh
 sudo dnf upgrade --refresh
 sudo dnf install gtk4 libadwaita webkitgtk6.0 libsecret fontconfig pango \
-  libsoup3 libpsl re2 glib2 openssl-libs libstdc++ bzip2-libs libwebp \
+  libsoup3 glib-networking libpsl re2 glib2 openssl-libs libstdc++ bzip2-libs libwebp \
   'libcurl.so.4()(64bit)'
 ```
 
@@ -45,3 +45,11 @@ tar -xzf orion-fedora43-x86_64.tar.gz
 Keep the extracted `bin` and `lib64` directories together. Run Orion as your normal desktop user so WebKit can use its sandbox.
 
 For extension API testing, close Orion and launch it again with `./orion-fedora43-x86_64/bin/oriongtk --debug`. In the extensions menu, use **Install from Disk…** and select `extensions/orion-api-test.crx` (Chrome) or `extensions/orion-api-test.xpi` (Firefox) from the extracted directory.
+
+## Open links and local pages
+
+Pass one or more HTTP or HTTPS links, local paths, or `file://` URLs to Orion. For example, run `oriongtk 'https://example.org/' ./page.html`. With the tarball, use `./orion-fedora43-x86_64/bin/oriongtk` as the command. Use `--version` to check the Orion and WebKit versions.
+
+With a native desktop installation, choose **Settings → General → Set Default** to open web links and HTML or XHTML files in Orion. You can also select **Orion Beta** in Fedora’s default apps settings. Use `xdg-settings get default-web-browser` to check for `com.kagi.Orion.native.desktop`.
+
+On startup, Orion opens links in the default profile alongside any restored tabs. While Orion is running, **Settings → General → Open external links in** selects the last active profile or the default profile.

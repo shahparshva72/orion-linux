@@ -39,6 +39,7 @@ add_executable(${APPLICATION_COMMAND}
   src/util/action_util.cpp
   src/util/dialog_util.cpp
   src/util/data_util.cpp
+  src/util/desktop_integration.cpp
   src/util/download_cleanup.cpp
   src/util/coro_util.cpp
   src/util/tree_list_row_util.cpp
@@ -288,6 +289,7 @@ target_compile_options(${APPLICATION_COMMAND}
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4>=4.18)
+pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
 pkg_check_modules(LIBADWAITA1 REQUIRED IMPORTED_TARGET libadwaita-1>=1.7)
 pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
@@ -325,6 +327,7 @@ add_dependencies(${APPLICATION_COMMAND} webextensions)
 
 target_link_libraries(${APPLICATION_COMMAND}
     PRIVATE PkgConfig::GTK4
+    PRIVATE PkgConfig::GIO_UNIX
     PRIVATE PkgConfig::LIBADWAITA1
     PRIVATE PkgConfig::LIBSECRET
     PRIVATE PkgConfig::FONTCONFIG
@@ -591,6 +594,17 @@ add_dependencies(${APPLICATION_COMMAND} dummy-gresource-c-ui)
 add_dependencies(${APPLICATION_COMMAND} webextensions)
 
 install(TARGETS ${APPLICATION_COMMAND})
+
+if(NOT FLATPAK_BUILD)
+    configure_file(../cmake/app.desktop.in ${APPLICATION_ID}.desktop)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${APPLICATION_ID}.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    foreach(size 16 32 64 128 256)
+        install(FILES ../cmake/app_icon_${size}.png
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
+            RENAME ${APPLICATION_ID}.png)
+    endforeach()
+endif()
 
 configure_file(cmake/app.gdbserver.sh.in app.gdbserver.sh)
 

@@ -11,6 +11,7 @@
 #include <iostream>
 #include <string>
 #include <chrono>
+#include <utility>
 
 #include <common/src/log.h>
 #include <common/src/defer.h>
@@ -35,6 +36,7 @@
 #include "data_item/history_columnview_item.h"
 
 #include "util/profile_manager.h"
+#include "util/desktop_integration.h"
 #include "util/private_windows.h"
 #include "util/kagi_service.h"
 #include "util/file_util.h"
@@ -74,6 +76,8 @@ namespace {
         std::vector<std::shared_ptr<OrionWebviewTabContent>> shared_tabs_vector;
         std::map<orion::DownloadId, std::variant<std::monostate, std::shared_ptr<orion::Downloader>, orion::gtk::WeakRefWrapper>> downloads;
         std::vector<orion::DownloadId> downloads_to_open;
+        // Engaged until the default profile is ready, even for a launch without URLs.
+        std::optional<std::vector<std::string>> startup_uris;
 
         // The application owns profile hosts; each host owns its attachment.
         std::map<orion::ProfileId, std::shared_ptr<orion::bridge::ProfileHost>> profile_hosts;
@@ -1557,8 +1561,9 @@ orion_app_init_fonts(OrionApp* app)
 }
 
 void
-orion_app_startup(OrionApp* self)
+orion_app_startup(OrionApp* self, std::vector<std::string> uris)
 {
+    self->cpp_data.startup_uris = std::move(uris);
     setup_accels(self);
 
     orion_app_setup_profile_observer(self);
@@ -1580,7 +1585,7 @@ orion_app_startup(OrionApp* self)
     self->is_running = true;
 
     // Open the default profile
-    global_core_api->get_default_profile_id([](orion::GetDefaultProfileIdReply reply) {
+    global_core_api->get_default_profile_id([self](orion::GetDefaultProfileIdReply reply) {
         VERIFY_LOG(reply.err);
         orion::ProfileId default_profile_id = reply.profile_id;
 
@@ -1610,9 +1615,10 @@ orion_app_startup(OrionApp* self)
         //orion::libportal::test_libportal();
 
         orion_app_for_each_profile(orion_app_get_profile_fns_for_quit_and_start(true),
-        [default_profile_id](orion::Error err){
+        [self,default_profile_id](orion::Error err){
             VERIFY_LOG(err);
-            orion::profile::open(default_profile_id);
+            auto pending = std::exchange(self->cpp_data.startup_uris, std::nullopt);
+            orion::profile::open(default_profile_id, std::move(pending).value_or(std::vector<std::string>{}));
         });
     });
 
@@ -1667,11 +1673,77 @@ orion_app_dbus_unregister(GApplication* app, GDBusConnection* conn, const char* 
     orion::log_verbose("orion_app_dbus_unregister");
 }
 
+// GtkApplication orders windows by most recent focus. A preview or dialog
+// can have focus, but only a main window can receive browser tabs.
+static MainWindow*
+last_browser_window(OrionApp* app, std::optional<orion::ProfileId> profile_id = std::nullopt)
+{
+    for (auto* item = gtk_application_get_windows(GTK_APPLICATION(app)); item; item = item->next) {
+        if (!MAIN_IS_WINDOW(item->data)) continue;
+        auto* win = MAIN_WINDOW(item->data);
+        if (!profile_id || main_window_get_current_profile_id(win) == *profile_id) return win;
+    }
+    return nullptr;
+}
+
+static void
+open_uris_in_default_profile(OrionApp* self, std::vector<std::string> uris)
+{
+    global_core_api->get_default_profile_id([self, uris = std::move(uris)](orion::GetDefaultProfileIdReply reply) mutable {
+        VERIFY_LOG(reply.err);
+        if (self->is_quitting) return;
+        if (auto* win = last_browser_window(self, reply.profile_id)) {
+            main_window_open_uris(win, uris);
+        } else {
+            orion::profile::open(reply.profile_id, std::move(uris));
+        }
+    });
+}
+
+static void
+open_external_uris(OrionApp* self, std::vector<std::string> uris)
+{
+    if (auto& startup = self->cpp_data.startup_uris) {
+        startup->insert(startup->end(), uris.begin(), uris.end());
+        return;
+    }
+
+    auto* win = last_browser_window(self);
+    if (!win) {
+        open_uris_in_default_profile(self, std::move(uris));
+        return;
+    }
+    auto profile_id = main_window_get_current_profile_id(win);
+    global_core_api->get_setting(profile_id, orion::settings::general::open_external_links_in,
+        [self, profile_id, uris = std::move(uris)](orion::GetSettingReply<orion::settings::OpenExternalLinksIn> reply) mutable {
+            VERIFY_LOG(reply.err);
+            if (self->is_quitting) return;
+            auto* active = last_browser_window(self, profile_id);
+            if (active && reply.value != orion::settings::OpenExternalLinksIn::default_profile) {
+                main_window_open_uris(active, uris);
+            } else {
+                open_uris_in_default_profile(self, std::move(uris));
+            }
+        });
+}
+
 static void
 on_remote_activate(GAction* action, GVariant* parameter, OrionApp* self)
 {
-    //parameter should always be argv
-    OrionWindow* win = ORION_WINDOW(gtk_application_get_active_window(GTK_APPLICATION(self)));
+    if (self->is_quitting) return;
+    gsize argc = 0;
+    g_autofree const char** argv = g_variant_get_strv(parameter, &argc);
+    if (argc > 1) {
+        // The action is exported over D-Bus. Validate its inputs here too.
+        std::vector<std::string> uris;
+        for (gsize i = 1; i < argc; ++i) {
+            if (auto uri = orion::desktop::launch_uri(argv[i])) uris.push_back(std::move(*uri));
+        }
+        if (!uris.empty()) open_external_uris(self, std::move(uris));
+        return;
+    }
+
+    OrionWindow* win = ORION_WINDOW(last_browser_window(self));
     if(!win) return;
 
     orion::profile::FocusMode focus_mode = orion::profile::FocusMode::no;
