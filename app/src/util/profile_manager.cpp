@@ -27,6 +27,8 @@ namespace {
         orion::settings::AppOpensWith app_opens_with = orion::settings::AppOpensWith::not_set;
         orion::ObserverId windows_change_observer_id{};
         std::optional<std::vector<std::string>> opening_uris;
+        // Engaged while the previous private session drains its WebKit callbacks.
+        std::optional<std::vector<WindowId>> pending_private_windows;
     };
     
     std::map<orion::ProfileId, ProfileState> profile_states;
@@ -148,7 +150,14 @@ void
 open_window(::orion::ProfileId profile_id, ::orion::WindowId window_id, PrivateMode private_mode)
 {
     GApplication* app = g_application_get_default();
-    if (!app) return;
+    if (!app || orion_app_is_quitting(ORION_APP(app))) return;
+
+    auto& state = profile_states[profile_id];
+    if (state.is_quitting) return;
+    if (private_mode == PrivateMode::yes && state.pending_private_windows) {
+        state.pending_private_windows->push_back(window_id);
+        return;
+    }
 
     MainWindow* win = main_window_new(app, profile_id, window_id, private_mode);
     gtk_window_present(GTK_WINDOW(win));
@@ -269,89 +278,31 @@ register_window_change_observer(orion::ProfileId profile_id)
 
     profile_states[profile_id].windows_change_observer_id = global_core_api->windows_change().add_observer(
     [profile_id](const orion::WindowsChange& change){
-        // Try to find at least one deleted window for this profile
-        bool is_private_deleted = false;
         bool is_regular_deleted = false;
-
         for (const auto& deleted : change.deleted) {
-            if (deleted.profile_id == profile_id) {
-                if (deleted.is_private) {
-                    is_private_deleted = true;
-                } else {    
-                    is_regular_deleted = true;
-                }
+            if (deleted.profile_id != profile_id) continue;
+            if (!deleted.is_private) {
+                is_regular_deleted = true;
+            } else if (auto& pending = profile_states[profile_id].pending_private_windows) {
+                std::erase(*pending, deleted.id);
             }
         }
-
-        if (!is_private_deleted && !is_regular_deleted) return;
+        if (!is_regular_deleted) return;
 
         global_core_api->get_windows_by_query(profile_id,
-        [profile_id,is_private_deleted,is_regular_deleted](orion::GetWindowsReply reply){
+        [profile_id](orion::GetWindowsReply reply){
             VERIFY_LOG(reply.err);
-
-            if (is_private_deleted) {
-                bool has_private_window = false;
-
-                for (const auto& window : reply.windows) {
-                    if (window.is_private) {
-                        has_private_window = true;
-                        break;
-                    }
-                }
-
-                if (!has_private_window) {
-                    OrionApp* app = ORION_APP(g_application_get_default());
-                    orion::gtk::WeakRefWrapper app_weak(app);
-                    
-                    orion_app_wait_for_profile_async_ops(app, profile_id, {orion::PrivateMode::yes},
-                    [profile_id,app_weak]{
-                        auto app_strong = app_weak.lock();
-                        if (!app_strong) return;
-                        OrionApp* app = ORION_APP(app_strong.get());
-
-                        orion_app_cleanup_profile_resources(
-                            app, profile_id, {orion::PrivateMode::yes}
-                        );
-
-                        // Clean up any remaining private data for this profile since there are no more private windows
-                        orion::log_debug(
-                            "profile::window_change: no more private windows for profile_id=%lld, cleaning up private data",
-                            profile_id.value
-                        );
-                        
-                        cleanup_private_data(profile_id, [](orion::Error err){
-                            VERIFY_LOG(err);
-                        });
-                    });
-                }
+            for (const auto& window : reply.windows) {
+                if (!window.is_private) return;
             }
 
-            if (is_regular_deleted) {
-                bool has_regular_window = false;
-
-                for (const auto& window : reply.windows) {
-                    if (!window.is_private) {
-                        has_regular_window = true;
-                        break;
-                    }
-                }
-
-                if (!has_regular_window) {
-                    OrionApp* app = ORION_APP(g_application_get_default());
-                    orion::gtk::WeakRefWrapper app_weak(app);
-                    
-                    orion_app_wait_for_profile_async_ops(app, profile_id, {orion::PrivateMode::no},
-                    [profile_id,app_weak]{
-                        auto app_strong = app_weak.lock();
-                        if (!app_strong) return;
-                        OrionApp* app = ORION_APP(app_strong.get());
-
-                        orion_app_cleanup_profile_resources(
-                            app, profile_id, {orion::PrivateMode::no}
-                        );
-                    });
-                }
-            }
+            auto* app = ORION_APP(g_application_get_default());
+            orion::gtk::WeakRefWrapper app_weak(app);
+            orion_app_wait_for_profile_async_ops(app, profile_id, {PrivateMode::no}, [profile_id,app_weak]{
+                auto app_strong = app_weak.lock();
+                if (!app_strong) return;
+                orion_app_cleanup_profile_resources(ORION_APP(app_strong.get()), profile_id, {PrivateMode::no});
+            });
         });
     });
     
@@ -384,6 +335,8 @@ open_initial_window(ProfileId profile_id, AppOpensWith opens_with)
 static void
 open_impl(orion::ProfileId profile_id, bool from_snapshot)
 {
+    // A profile can reopen while another profile keeps the application alive.
+    profile_states[profile_id].is_quitting = false;
     register_window_change_observer(profile_id);
 
     orion::gtk::WeakRefWrapper app_weak(g_application_get_default());
@@ -544,7 +497,9 @@ quit(orion::ProfileId profile_id)
         return;
     }
 
-    profile_states[profile_id].is_quitting = true;
+    auto& state = profile_states[profile_id];
+    state.is_quitting = true;
+    if (state.pending_private_windows) state.pending_private_windows->clear();
 
     orion::gtk::WeakRefWrapper app_weak(app);
 
@@ -695,33 +650,51 @@ has_windows_for_profile(orion::ProfileId profile_id)
     return has_windows;
 }
 
-bool
+static bool
 has_other_private_windows_for_profile(orion::ProfileId profile_id, orion::WindowId exclude_window_id)
 {
-    std::vector<orion::UiWindowId> all_ui_ids = global_core_api->get_registered_ui_window_ids();
-    bool has_other_private_windows = false;
-    
-    for (orion::UiWindowId ui_id : all_ui_ids) {
+    for (auto ui_id : global_core_api->get_registered_ui_window_ids()) {
         MainWindow* win = MAIN_WINDOW(ui_id.value);
-        if (!win) continue;
-
-        orion::ProfileId win_profile_id = main_window_get_current_profile_id(win);
-        orion::WindowId win_window_id = main_window_get_window_id(win);
-        bool is_private = main_window_get_private_mode(win) == PrivateMode::yes;
-
-        if (win_profile_id == profile_id && win_window_id != exclude_window_id && is_private) {
-            has_other_private_windows = true;
-            break;
+        if (win && main_window_get_current_profile_id(win) == profile_id &&
+            main_window_get_window_id(win) != exclude_window_id &&
+            main_window_get_private_mode(win) == PrivateMode::yes) {
+            return true;
         }
     }
-    return has_other_private_windows;
+    return false;
+}
+
+static void
+end_private_session(OrionApp* app, ProfileId profile_id)
+{
+    // Mark the session as closing synchronously. A new window can be requested
+    // before the database reports that the last private window was deleted.
+    auto& pending = profile_states[profile_id].pending_private_windows;
+    if (pending) return;
+    pending.emplace();
+    orion::gtk::WeakRefWrapper app_weak(app);
+    orion_app_wait_for_profile_async_ops(app, profile_id, {PrivateMode::yes}, [profile_id,app_weak]{
+        auto app_strong = app_weak.lock();
+        if (!app_strong) return;
+        auto* app = ORION_APP(app_strong.get());
+        auto it = profile_states.find(profile_id);
+        if (it == profile_states.end() || !it->second.pending_private_windows || orion_app_is_quitting(app)) return;
+
+        orion_app_cleanup_profile_resources(app, profile_id, {PrivateMode::yes});
+        // A fresh ephemeral session never uses the legacy private directory.
+        cleanup_private_data(profile_id, [](orion::Error err){ VERIFY_LOG(err); });
+
+        auto windows = std::exchange(it->second.pending_private_windows, std::nullopt);
+        if (it->second.is_quitting) return;
+        for (auto id : *windows) open_window(profile_id, id, PrivateMode::yes);
+    });
 }
 
 // Should be called before CoreApi::unregister_ui_window is called. This is called from main_window_finalize just
 // before the main window is destroyed. This means that we cannot (asynchronously) call certain functions that
 // require the main window to still exist.
 void
-on_window_finalized(orion::ProfileId profile_id, orion::WindowId window_id, bool has_windows_for_profile)
+on_window_finalized(ProfileId profile_id, WindowId window_id, PrivateMode private_mode, bool has_windows_for_profile)
 {
     OrionApp* app = ORION_APP(g_application_get_default());
     if (!app) return;
@@ -731,6 +704,12 @@ on_window_finalized(orion::ProfileId profile_id, orion::WindowId window_id, bool
         profile_id.value, window_id.value, has_windows_for_profile
     );
     
+    if (private_mode == PrivateMode::yes && !orion_app_is_quitting(app) &&
+        global_core_api->get_ui_window_ref_count() > 1 &&
+        !has_other_private_windows_for_profile(profile_id, window_id)) {
+        end_private_session(app, profile_id);
+    }
+
     if (!has_windows_for_profile) {
         orion::log_verbose(
             "profile::on_window_finalized: all windows for profile_id=%lld finalized",

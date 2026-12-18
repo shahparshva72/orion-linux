@@ -13,6 +13,7 @@
 #include <libsoup/soup.h>
 
 #include <fstream>
+#include <optional>
 
 namespace orion {
 
@@ -40,7 +41,7 @@ public: // public methods
 
 private: // private methods
     void start_onboarding(Cb<Error> cb);
-    void check_existing_kagi_session(std::function<void(bool has_session)> cb);
+    void check_existing_kagi_session(Cb<std::optional<bool>> cb);
     void signup(SignupCb cb);
     void save_onboarding(const std::string& token, Cb<Error> cb);
     void store_kagi_session_cookie_async(const std::string& token);
@@ -397,16 +398,17 @@ void
 KagiServiceImpl::start_onboarding(Cb<Error> cb)
 {
     callback_started("check_existing_kagi_session");
-    check_existing_kagi_session([this,cb=std::move(cb)](bool has_session){
+    check_existing_kagi_session([this,cb=std::move(cb)](std::optional<bool> has_session){
         defer([this]{ callback_finished("check_existing_kagi_session"); });
 
-        if (has_session) {
-            orion::log_verbose("kagi session: exists");
-        } else {
-            orion::log_debug("kagi session: does not exist");
+        // A failed or cancelled lookup must finish onboarding without starting signup.
+        if (!has_session.has_value() || m_stop_cancellable->is_cancelled()) {
+            m_onboarding_status = OnboardingStatus::error;
+            cb(Error::ok());
+            return;
         }
 
-        if (has_session) {
+        if (*has_session) {
             m_onboarding_status = OnboardingStatus::not_applicable;
             cb(Error::ok());
             return;
@@ -443,7 +445,7 @@ KagiServiceImpl::start_onboarding(Cb<Error> cb)
 
 namespace {
     struct CookieManagerGetCookiesData {
-        std::function<void(bool has_session)> cb{};
+        Cb<std::optional<bool>> cb{};
         orion::KagiServiceImpl* kagi_service{};
     };
 }
@@ -458,7 +460,10 @@ on_cookie_manager_get_cookies_finish(GObject* source, GAsyncResult* result, gpoi
     GList* cookies_list = webkit_cookie_manager_get_cookies_finish(WEBKIT_COOKIE_MANAGER(source), result, &err);
     if (err) {
         defer([err]{ g_error_free(err); });
-        orion::log_error("on_cookie_manager_get_cookies_finish: %s", err->message);
+        if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            orion::log_error("on_cookie_manager_get_cookies_finish: %s", err->message);
+        }
+        data->cb(std::nullopt);
         return;
     }
 
@@ -467,19 +472,6 @@ on_cookie_manager_get_cookies_finish(GObject* source, GAsyncResult* result, gpoi
     // Enumerate the resulting list
     for (GList* l = cookies_list; l != NULL; l = l->next) {
         SoupCookie* cookie = reinterpret_cast<SoupCookie*>(l->data);
-        gint64 expires = g_date_time_to_unix(soup_cookie_get_expires(cookie));
-
-        orion::log_verbose(
-            "cookie: %s=%s; domain=%s; path=%s; secure=%d; http_only=%d; expires=%lld",
-            soup_cookie_get_name(cookie),
-            soup_cookie_get_value(cookie),
-            soup_cookie_get_domain(cookie),
-            soup_cookie_get_path(cookie),
-            soup_cookie_get_secure(cookie),
-            soup_cookie_get_http_only(cookie),
-            expires
-        );
-
         if (g_strcmp0(soup_cookie_get_name(cookie), data->kagi_service->session_cookie_name().c_str()) == 0) {
             // We found the session cookie
             has_session = true;
@@ -498,7 +490,7 @@ on_cookie_manager_get_cookies_finish(GObject* source, GAsyncResult* result, gpoi
 }
 
 void
-KagiServiceImpl::check_existing_kagi_session(std::function<void(bool has_session)> cb)
+KagiServiceImpl::check_existing_kagi_session(Cb<std::optional<bool>> cb)
 {
     if (m_is_existing_kagi_session) {
         cb(true);
@@ -510,7 +502,7 @@ KagiServiceImpl::check_existing_kagi_session(std::function<void(bool has_session
         ? orion_app_get_web_view_factory(*profile_world).lock()
         : nullptr;
     if(!factory) {
-        cb(false);
+        cb(std::nullopt);
         return;
     }
     auto session = reinterpret_cast<WebKitNetworkSession*>(factory->network_session());
@@ -585,7 +577,7 @@ KagiServiceImpl::store_kagi_session_cookie_async(const std::string& token)
 #else // defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 
 void
-KagiServiceImpl::check_existing_kagi_session(std::function<void(bool has_session)> cb)
+KagiServiceImpl::check_existing_kagi_session(Cb<std::optional<bool>> cb)
 {
     cb(false);
 }
