@@ -6,17 +6,23 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Core build platform
+        type: choice
+        default: linux
+        options:
+          - linux
+          - windows
 
 jobs:
   build:
     strategy:
-      fail-fast: false
       matrix:
         include:
-        - runner: ubuntu-latest
-          preset: linux
-        - runner: windows-2025-vs2026
-          preset: windows
+          - runner: ${{ inputs.platform == 'windows' && 'windows-2025-vs2026' || 'ubuntu-latest' }}
+            preset: ${{ inputs.platform == 'windows' && 'windows' || 'linux' }}
 
     runs-on: ${{ matrix.runner }}
     defaults:
