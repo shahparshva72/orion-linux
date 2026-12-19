@@ -418,7 +418,20 @@ on_decide_destination(WebKitDownload* download, const gchar* suggested, Download
     query.name = context->filename;
     query.total_size = context->expected_size;
     query.operation_state = DownloadOperationState::downloading;
-    if (const char* uri = webkit_uri_response_get_uri(response)) query.origin_uri = uri;
+    // A redirected download may have a short-lived response URL. Direct
+    // downloads retain the original request. Converted navigations need
+    // the request from the matching, uncommitted main resource.
+    auto* view = webkit_download_get_web_view(download);
+    auto* resource = view ? webkit_web_view_get_main_resource(view) : nullptr;
+    if (resource && query.origin_uri == webkit_web_resource_get_uri(resource) &&
+        query.origin_uri == webkit_uri_response_get_uri(response)) {
+        g_autoptr(WebKitURIRequest) original = static_cast<WebKitURIRequest*>(
+            g_object_steal_data(G_OBJECT(resource), main_resource_request_key));
+        if (original) {
+            query.origin_uri = webkit_uri_request_get_uri(original);
+            query.is_get = query.is_get && g_strcmp0(webkit_uri_request_get_http_method(original), "GET") == 0;
+        }
+    }
     if (const char* mime = webkit_uri_response_get_mime_type(response)) {
         g_autoptr(GIcon) icon = g_content_type_get_icon(mime);
         g_autofree char* name = g_icon_to_string(icon);

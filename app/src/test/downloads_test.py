@@ -21,27 +21,42 @@ BODY = b"Orion download\n" * 8192
 class AttachmentServer(BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.forms.append(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/form-export":
+            self.server.requests.append(self.path)
+            self.send_response(303)
+            self.send_header("Location", "/export")
+            self.end_headers()
+            return
         self.attachment()
 
     def do_GET(self):
-        if self.path == "/download-link":
+        if self.path in ("/download-link", "/download-redirect"):
+            target = "/offline" if self.path == "/download-link" else "/redirect"
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(b"""<!doctype html><a href="/offline" download>Download</a>
-                <script>document.querySelector('a').click()</script>""")
+            self.wfile.write(f"""<!doctype html><a href="{target}" download>Download</a>
+                <script>document.querySelector('a').click()</script>""".encode())
+            return
+        if self.path == "/redirect":
+            self.server.requests.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "/expired" if self.server.requests.count(self.path) == 1 else "/fresh")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
             return
         if self.path == "/offline" and not self.server.finish.is_set():
             self.server.requests.append(self.path)
             return  # Close before sending any HTTP headers.
-        if self.path in ("/", "/form", "/after-form"):
+        if self.path in ("/", "/form", "/form-redirect", "/after-form"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            if self.path == "/form":
-                self.wfile.write(b"""<!doctype html>
-                    <form method="post" action="/export"><input name="format" value="plain text"></form>
-                    <script>document.forms[0].submit()</script>""")
+            if self.path in ("/form", "/form-redirect"):
+                target = "/export" if self.path == "/form" else "/form-export"
+                self.wfile.write(f"""<!doctype html>
+                    <form method="post" action="{target}"><input name="format" value="plain text"></form>
+                    <script>document.forms[0].submit()</script>""".encode())
                 return
             self.wfile.write(b"<title>Ready</title>")
             self.server.ready.set()
@@ -277,6 +292,30 @@ class DownloadsTest(NativeBrowserTest):
         self.assertEqual(result["id"], failed["id"])
         self.assertEqual(result["name"], "notes.txt")
         self.check_file(result)
+
+    def check_redirect_restart(self, start):
+        self.activate(self.window, "open-uri-in-current-tab", self.origin + start)
+        row = self.wait_for_download("/redirect", DOWNLOADING)
+        self.activate(self.window, "stop-download", row["id"])
+        self.wait_for_download("/redirect", CANCELLED)
+        self.activate(self.window, "resume-download", row["id"])
+        self.check_file(self.wait_for_download("/redirect", FINISHED))
+        self.assertEqual(self.server.requests, ["/redirect", "/expired", "/redirect", "/fresh"])
+
+    def test_restart_redirected_download_link(self):
+        self.check_redirect_restart("/download-redirect")
+
+    def test_restart_redirected_navigation(self):
+        self.check_redirect_restart("/redirect")
+
+    def test_redirected_form_keeps_post_origin(self):
+        self.activate(self.window, "open-uri-in-current-tab", self.origin + "/form-redirect")
+        row = self.wait_for_download("/form-export", DOWNLOADING)
+        self.assertFalse(row["is_get"])
+        self.server.finish.set()
+        self.check_file(self.wait_for_download("/form-export", FINISHED))
+        self.assertEqual(self.server.requests, ["/form-export", "/export"])
+        self.assertEqual(self.server.forms, [b"format=plain+text"])
 
     def test_restart_interrupted_download(self):
         self.server.hold_retry = True

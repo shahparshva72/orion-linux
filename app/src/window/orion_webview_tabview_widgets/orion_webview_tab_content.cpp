@@ -22,6 +22,7 @@
 #include "util/custom_uri_util.h"
 #include "util/menu_util.h"
 #include "util/dialog_util.h"
+#include "util/downloads_util.h"
 #include "util/action_util.h"
 #include "util/css_util.h"
 #include "util/jsc_util.h"
@@ -3575,12 +3576,18 @@ orion_webview_tab_content_check_reader_mode(OrionWebviewTabContent* content)
 
 static void
 on_webview_resource_load_started(
-    WebKitWebView*, WebKitWebResource*, WebKitURIRequest* request, gpointer user_data)
+    WebKitWebView* view, WebKitWebResource* resource, WebKitURIRequest* request, gpointer user_data)
 {
     OrionWebviewTabContent* content = ORION_WEBVIEW_TAB_CONTENT(user_data);
     const char* uri = webkit_uri_request_get_uri(request);
     if (!uri)
         return;
+
+    // A navigation converted to a download after a redirect only exposes
+    // the last request. Keep the original with this resource until commit.
+    if (resource == webkit_web_view_get_main_resource(view))
+        g_object_set_data_full(G_OBJECT(resource), orion::main_resource_request_key,
+            g_object_ref(request), g_object_unref);
 
     std::string domain = orion::registrable_domain_from_uri(uri);
     if (!domain.empty()
@@ -3611,6 +3618,8 @@ on_webview_load_changed(WebKitWebView* self, WebKitLoadEvent event, gpointer use
         content->current_page_resource_domains.clear();
         g_signal_emit(content, obj_signals[SIG_CURRENT_PAGE_RESOURCES_CHANGED], 0);
     } else if (event == WEBKIT_LOAD_COMMITTED) {
+        if (auto* resource = webkit_web_view_get_main_resource(self))
+            g_object_set_data(G_OBJECT(resource), orion::main_resource_request_key, nullptr);
         content->cpp_data.uncommitted_uri.clear();
     }
 
