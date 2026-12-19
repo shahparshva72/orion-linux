@@ -163,8 +163,18 @@ publish_download(const std::filesystem::path& source, const std::string& filenam
             return name;
         if (errno != EEXIST) break;
     }
-    log_error("Could not save completed download: %s", g_strerror(errno));
-    return {};
+    // Exhausted suffixes or an invalid suggested name must not cost the
+    // user a completed, potentially single-use download.
+    g_autofree char* uuid = g_uuid_string_random();
+    auto fallback = source.parent_path() / std::format("download-{}", uuid);
+    fallback += std::filesystem::path(filename).extension();
+    if (renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, fallback.c_str(), RENAME_NOREPLACE) == 0)
+        return fallback.filename();
+
+    // If the directory no longer permits renames, expose the actual file
+    // in Downloads so it can still be opened or recovered.
+    log_error("Could not rename completed download: %s", g_strerror(errno));
+    return source.filename();
 }
 
 static void
@@ -172,13 +182,12 @@ finish_file(const std::filesystem::path& source, const std::string& name, Update
 {
     // WebKit can signal success when a server closes a response early.
     auto identity = download_file_identity(source, query.current_size);
-    if (!identity.empty() && (!query.total_size || query.current_size == query.total_size))
-        query.name = publish_download(source, name);
-    if (query.name.empty()) {
+    if (identity.empty() || (query.total_size && query.current_size != query.total_size)) {
         std::error_code error;
         std::filesystem::remove(source, error);
         query.operation_state = DownloadOperationState::failed;
     } else {
+        query.name = publish_download(source, name);
         query.update_name = true;
         query.file_identity = std::move(identity);
         query.update_total_size = true;

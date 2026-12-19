@@ -161,6 +161,18 @@ class DownloadsTest(NativeBrowserTest):
         self.assertEqual(original.read_bytes(), b"saved while downloading")
         self.assertEqual(partial.read_bytes(), b"earlier partial file")
 
+    def test_exhausted_download_names(self):
+        # All the usual suffixes are taken and the link only works once.
+        names = ["notes.txt"] + [f"notes({i}).txt" for i in range(1, 99)]
+        for name in names:
+            (self.files / name).write_bytes(b"keep")
+        row = self.download("/once")
+        self.check_file(row)
+        self.assertFalse(row["name"].startswith("."))
+        self.assertEqual(self.server.requests, ["/once"])
+        for name in names:
+            self.assertEqual((self.files / name).read_bytes(), b"keep")
+
     def test_parallel_downloads(self):
         paths = [f"/file-{i}" for i in range(4)]
         for path in paths:
