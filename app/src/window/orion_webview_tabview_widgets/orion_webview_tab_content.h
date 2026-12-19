@@ -33,8 +33,8 @@ void orion_webview_tab_content_close(OrionWebviewTabContent* content, std::funct
 void orion_webview_tab_content_load_uri(OrionWebviewTabContent* content, orion::Uri uri);
 
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
-WebKitWebView* orion_webview_tab_content_get_webview(OrionWebviewTabContent* content);
 WebKitWebView* orion_webview_tab_content_get_displayed_webview(OrionWebviewTabContent* content);
+WebKitWebView* orion_webview_tab_content_get_webview(OrionWebviewTabContent* content);
 const std::unordered_set<std::string>& orion_webview_tab_content_get_current_page_resource_domains(OrionWebviewTabContent* content);
 #endif
 
