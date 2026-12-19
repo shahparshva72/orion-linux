@@ -249,7 +249,10 @@ ProfilesDb::update_password_item(UpdatePasswordItemQuery query, PasswordItemsCha
     // store modified items
     VERIFY(m_password_storage->upsert_password_items(m_app_id.c_str(), all_items));
 
-    VERIFY(fill_verification_code(&item));
+    // The keyring already has the update. Like create, don't report it as failed.
+    if (auto err = fill_verification_code(&item)) {
+        LOG_ERROR(std::move(err));
+    }
 
     if (change) {
         change->updated.push_back(item);
