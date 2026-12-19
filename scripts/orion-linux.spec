@@ -11,6 +11,11 @@ ExclusiveArch:  x86_64
 BuildRequires:  desktop-file-utils
 # GIO loads its TLS backend at runtime. On Fedora 43 this is a weak dependency of libsoup.
 Requires:       glib-networking%{?_isa}
+# WebKitGTK only recommends these. Without them, video and audio elements hang.
+Requires:       gstreamer1-plugins-good%{?_isa}
+# H.264 and AAC, from fedora-cisco-openh264 and ffmpeg-free.
+Recommends:     gstreamer1-plugin-openh264%{?_isa}
+Recommends:     gstreamer1-plugin-libav%{?_isa}
 
 %description
 Orion Linux uses Fedora's WebKitGTK and includes Chrome and Firefox
