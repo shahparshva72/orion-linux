@@ -1475,6 +1475,14 @@ evaluate_tls_status(OrionWebkitWebview* self)
 }
 
 static void
+notify_document_ended(WebKitWebView* web_view)
+{
+    auto bridge = orion::app_web_view_bridge(
+        reinterpret_cast<OpaqueWebView*>(web_view)).lock();
+    if(bridge) bridge->document_ended();
+}
+
+static void
 orion_webkit_webview_load_changed(WebKitWebView* web_view, WebKitLoadEvent load_event)
 {
     OrionWebkitWebview* self = ORION_WEBKIT_WEBVIEW(web_view);
@@ -1482,6 +1490,7 @@ orion_webkit_webview_load_changed(WebKitWebView* web_view, WebKitLoadEvent load_
     switch(load_event)
     {
         case WEBKIT_LOAD_COMMITTED:
+            notify_document_ended(web_view);
             //ORION_WEBKIT_WEBVIEW(web_view)->is_probably_readerable = false;
             //g_object_notify_by_pspec(G_OBJECT(web_view), obj_properties[PROP_IS_PROBABLY_READERABLE]);
             //string = "commited";
@@ -2339,6 +2348,7 @@ orion_webkit_webview_insecure_content_detected(WebKitWebView* web_view, WebKitIn
 static void
 orion_webkit_webview_web_process_terminated(WebKitWebView* self, WebKitWebProcessTerminationReason reason)
 {
+    notify_document_ended(self);
     if (reason == WEBKIT_WEB_PROCESS_CRASHED) {
         orion::log_error("orion_webkit_webview_web_process_terminated: web process crashed");
     } else if (reason == WEBKIT_WEB_PROCESS_TERMINATED_BY_API) {

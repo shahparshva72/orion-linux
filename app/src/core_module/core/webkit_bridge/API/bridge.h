@@ -315,7 +315,7 @@ private:
     void detach();
     struct State;
 
-    void update_background_pages();
+    void update_extensions();
     std::shared_ptr<WebExtensions::WebExtension> extension_for_uri(
         const Uri& uri) const;
     WebExtensions::WebExtensionSchemeResponse extension_resource_for_request(
@@ -863,7 +863,9 @@ public:
         const std::vector<std::string>& exclude_matches,
         const std::string& script, const std::string& script_world = {},
         WebViewScriptInjectionTime injection_time = WebViewScriptInjectionTime::document_start,
-        WebViewScriptFrames frames = WebViewScriptFrames::all_frames) = 0;
+        WebViewScriptFrames frames = WebViewScriptFrames::all_frames,
+        const std::string& content_script_owner = {}) = 0;
+    virtual void web_view_remove_content_scripts(const std::string& owner) = 0;
     // context is opaque to the host. The caller supplies its teardown; the
     // host invokes destroy_context if registration fails or when the native
     // handler is disconnected.
@@ -874,6 +876,7 @@ public:
     virtual std::string web_view_security_origin_get_host() = 0;
     virtual std::string web_view_uri() = 0;
     virtual std::optional<int64_t> web_view_tab_id() = 0;
+    virtual bool web_view_is_displayed_tab_document() = 0;
     virtual std::optional<int64_t> web_view_window_id() = 0;
     virtual std::optional<int64_t> web_view_active_tab_id() = 0;
 
@@ -889,6 +892,7 @@ public:
     WebViewBridge& operator=(const WebViewBridge& other) = delete;
 
     [[nodiscard]] HostAttachment attach(WebViewHost& host);
+    void document_ended();
     void web_view_call(
         const std::string& body, const std::string& argument0_json,
         const std::string& script_world = {}) const;
@@ -897,7 +901,8 @@ public:
         const std::vector<std::string>& exclude_matches,
         const std::string& script, const std::string& script_world = {},
         WebViewScriptInjectionTime injection_time = WebViewScriptInjectionTime::document_start,
-        WebViewScriptFrames frames = WebViewScriptFrames::all_frames) const;
+        WebViewScriptFrames frames = WebViewScriptFrames::all_frames,
+        const std::string& content_script_owner = {}) const;
     bool web_view_register_script_message_handler(
         const std::string& name, WebViewHost::WebViewMessageHandler handler,
         void* context, void(*destroy_context)(void* context),
@@ -905,6 +910,7 @@ public:
     std::string web_view_security_origin_get_host() const;
     std::string web_view_uri() const;
     std::optional<int64_t> web_view_tab_id() const;
+    bool web_view_is_displayed_tab_document() const;
     std::optional<int64_t> web_view_window_id() const;
     std::optional<int64_t> web_view_active_tab_id() const;
 

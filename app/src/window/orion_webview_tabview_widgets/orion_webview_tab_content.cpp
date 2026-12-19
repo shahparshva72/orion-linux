@@ -4039,6 +4039,13 @@ orion_webview_tab_content_get_webview(OrionWebviewTabContent* content)
     return ORION_WEBVIEW_TAB_CONTENT(content)->content_webview;
 }
 
+WebKitWebView*
+orion_webview_tab_content_get_displayed_webview(OrionWebviewTabContent* content)
+{
+    // Both widgets can be visible during the Reader Mode transition.
+    return content->reader_mode_is_shown ? content->reader_mode_webview : content->content_webview;
+}
+
 const std::unordered_set<std::string>&
 orion_webview_tab_content_get_current_page_resource_domains(OrionWebviewTabContent* content)
 {

@@ -1,4 +1,5 @@
 #include <core/webkit_bridge/API/bridge.h>
+#include <core/webextensions/runtime.h>
 
 #include <cassert>
 
@@ -31,9 +32,17 @@ WebViewBridge::detach(WebViewHost& host)
 {
     if(m_host != &host) return;
     m_host = nullptr;
+    document_ended();
     if(auto parent = m_parent.lock()) {
         parent->remove_web_view_bridge(*this);
     }
+}
+
+void
+WebViewBridge::document_ended()
+{
+    auto parent = m_parent.lock();
+    if(parent && parent->runtime()) parent->runtime()->document_ended(*this);
 }
 
 void
@@ -52,12 +61,12 @@ WebViewBridge::web_view_add_script(
     const std::vector<std::string>& exclude_matches,
     const std::string& script, const std::string& script_world,
     WebViewScriptInjectionTime injection_time,
-    WebViewScriptFrames frames) const
+    WebViewScriptFrames frames, const std::string& content_script_owner) const
 {
     if(m_host) {
         m_host->web_view_add_script(
             matches, exclude_matches, script, script_world,
-            injection_time, frames);
+            injection_time, frames, content_script_owner);
     }
 }
 
@@ -91,6 +100,12 @@ std::optional<int64_t>
 WebViewBridge::web_view_tab_id() const
 {
     return m_host ? m_host->web_view_tab_id() : std::nullopt;
+}
+
+bool
+WebViewBridge::web_view_is_displayed_tab_document() const
+{
+    return m_host && m_host->web_view_is_displayed_tab_document();
 }
 
 std::optional<int64_t>

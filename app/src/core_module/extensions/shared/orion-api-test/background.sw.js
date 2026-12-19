@@ -7,7 +7,15 @@
 // promise-style reply Orion's bridge supports in both flavors.
 
 chrome.runtime.onMessage.addListener((message, sender) => {
-    if (message && message.type === "ping") {
+    if (message?.type === "ping-tab") {
+        return chrome.tabs.sendMessage(sender.tab.id, {
+            type: "echo-tab",
+            token: message.token,
+            tab: sender.tab,
+            frameId: sender.frameId
+        });
+    }
+    if (message === "ping" || message?.type === "ping") {
         return Promise.resolve({ type: "pong" });
     }
 });

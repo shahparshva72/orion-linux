@@ -1797,6 +1797,17 @@ public:
         it->second.erase(ListenerKey{script_world, listener});
         if(it->second.empty()) m_listeners.erase(it);
     }
+    void removeListeners(orion::bridge::WebViewBridge& webview) {
+        m_listeners.erase(webview.weak_from_this());
+    }
+    void removeListeners(orion::bridge::WebViewBridge& webview, const std::string& script_world) {
+        auto it = m_listeners.find(webview.weak_from_this());
+        if(it == m_listeners.end()) return;
+        std::erase_if(it->second, [&](const auto& entry) {
+            return entry.second.script_world == script_world;
+        });
+        if(it->second.empty()) m_listeners.erase(it);
+    }
     const std::string* registration_arguments(orion::bridge::WebViewBridge& webview, int listener, const std::string& script_world = {}) const {
         auto webview_it = m_listeners.find(webview.weak_from_this());
         if(webview_it == m_listeners.end()) return nullptr;
@@ -2413,7 +2424,10 @@ func generateJSFragment(
                     if(consumed) {
                         // A required parameter is a more specific overload match
                         // than an optional parameter consuming the same value.
+                        // Prefer a declared callback over treating the function
+                        // as an arbitrary payload (e.g. sendMessage("ping", cb)).
                         const penalty = (param.type.kind === "any" ? 5 : 0)
+                            + (param.type.kind === "any" && typeof args[ai] === "function" ? 1 : 0)
                             + (param.optional ? 1 : 0);
                         const candidate = {values: {...consumed.values, [param.name]: this.normalize(args[ai], param.type)}, score: consumed.score + penalty};
                         if(!best || candidate.score < best.score) best = candidate;
