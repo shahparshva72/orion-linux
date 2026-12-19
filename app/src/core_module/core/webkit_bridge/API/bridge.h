@@ -876,6 +876,7 @@ public:
     virtual std::string web_view_security_origin_get_host() = 0;
     virtual std::string web_view_uri() = 0;
     virtual std::optional<int64_t> web_view_tab_id() = 0;
+    virtual bool web_view_is_displayed_tab_document() = 0;
     virtual std::optional<int64_t> web_view_window_id() = 0;
     virtual std::optional<int64_t> web_view_active_tab_id() = 0;
 
@@ -909,6 +910,7 @@ public:
     std::string web_view_security_origin_get_host() const;
     std::string web_view_uri() const;
     std::optional<int64_t> web_view_tab_id() const;
+    bool web_view_is_displayed_tab_document() const;
     std::optional<int64_t> web_view_window_id() const;
     std::optional<int64_t> web_view_active_tab_id() const;
 

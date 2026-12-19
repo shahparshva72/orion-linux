@@ -225,6 +225,15 @@ public:
             ORION_WEBVIEW_TAB_CONTENT(tab_content)).value;
     }
 
+    bool
+    web_view_is_displayed_tab_document() override
+    {
+        GtkWidget* tab = gtk_widget_get_ancestor(
+            GTK_WIDGET(m_web_view), ORION_WEBVIEW_TAB_CONTENT_TYPE);
+        return tab && orion_webview_tab_content_get_displayed_webview(
+            ORION_WEBVIEW_TAB_CONTENT(tab)) == WEBKIT_WEB_VIEW(m_web_view);
+    }
+
     std::optional<int64_t>
     web_view_window_id() override
     {

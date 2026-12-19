@@ -102,6 +102,12 @@ WebViewBridge::web_view_tab_id() const
     return m_host ? m_host->web_view_tab_id() : std::nullopt;
 }
 
+bool
+WebViewBridge::web_view_is_displayed_tab_document() const
+{
+    return m_host && m_host->web_view_is_displayed_tab_document();
+}
+
 std::optional<int64_t>
 WebViewBridge::web_view_window_id() const
 {

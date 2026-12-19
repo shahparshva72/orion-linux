@@ -446,6 +446,7 @@ RuntimeImpl::dispatch_message(
         const bool content = registration.security_profile == v2::SecurityProfile::ContentScript;
         if(tab_id) {
             if(!content || candidate.web_view_tab_id() != tab_id) return false;
+            if(!candidate.web_view_is_displayed_tab_document()) return false;
             target_tab = candidate.weak_from_this();
             return true;
         }
