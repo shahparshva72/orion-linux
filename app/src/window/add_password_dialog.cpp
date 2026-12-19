@@ -34,6 +34,17 @@ on_cancel_clicked(GtkButton* button, gpointer user_data)
 	adw_dialog_close(ADW_DIALOG(user_data));
 }
 
+static void
+show_keyring_error(AddPasswordDialog* dialog)
+{
+    AdwDialog* alert = adw_alert_dialog_new(
+        _("Couldn’t Save Password"),
+        _("Orion stores passwords in the system keyring. Start GNOME Keyring, KWallet or another Secret Service provider, then try again.")
+    );
+    adw_alert_dialog_add_response(ADW_ALERT_DIALOG(alert), "close", _("Close"));
+    adw_dialog_present(alert, GTK_WIDGET(dialog));
+}
+
 struct AlreadyExistsData {
     AddPasswordDialog* dialog;
     orion::PasswordItemId password_item_id;
@@ -54,9 +65,12 @@ on_already_exists_response(AdwAlertDialog* self, gchar* response, gpointer user_
             .update_password = true,
         };
         global_core_api->update_password_item(query, [dialog_weak](orion::Error err){
-            VERIFY_LOG(err);
-
             auto dialog_strong = dialog_weak.lock();
+            if (err) {
+                LOG_ERROR(std::move(err));
+                if (dialog_strong) show_keyring_error(ADD_PASSWORD_DIALOG(dialog_strong.get()));
+                return;
+            }
             if (!dialog_strong) return;
             AddPasswordDialog* dialog = ADD_PASSWORD_DIALOG(dialog_strong.get());
             
@@ -93,9 +107,12 @@ on_save_password_clicked(GtkButton* button, gpointer user_data)
 
     global_core_api->create_password_item(query,
         [dialog_weak,url,username,password](orion::CreatePasswordItemReply reply){
-            VERIFY_LOG(reply.err);
-
             auto dialog_strong = dialog_weak.lock();
+            if (reply.err) {
+                LOG_ERROR(std::move(reply.err));
+                if (dialog_strong) show_keyring_error(ADD_PASSWORD_DIALOG(dialog_strong.get()));
+                return;
+            }
             if (!dialog_strong) return;
             AddPasswordDialog* dialog = ADD_PASSWORD_DIALOG(dialog_strong.get());
 
