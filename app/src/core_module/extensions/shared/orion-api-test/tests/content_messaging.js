@@ -13,6 +13,7 @@
     api.runtime.onMessage.addListener((message, sender, respond) => {
         if (message?.type !== "echo-tab") return;
         respond(message.token === token && message.tab.url === location.href &&
+            message.tab.incognito === api.extension.inIncognitoContext &&
             Number.isInteger(message.tab.windowId) && message.frameId === 0);
     });
     try {

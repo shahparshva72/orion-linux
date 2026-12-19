@@ -434,6 +434,8 @@ RuntimeImpl::dispatch_message(
             if(auto window_id = webview->web_view_window_id()) tab["windowId"] = *window_id;
             if(sender.url) tab["url"] = *sender.url;
             tab["active"] = webview->web_view_active_tab_id() == source_tab;
+            if(auto world = m_profile_world.lock())
+                tab["incognito"] = world->private_mode() == orion::PrivateMode::yes;
             sender.tab = rfl::Generic(std::move(tab));
             if(top_frame) sender.frameId = 0;
         }
