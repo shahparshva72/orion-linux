@@ -13,6 +13,8 @@ BuildRequires:  desktop-file-utils
 Requires:       glib-networking%{?_isa}
 # WebKitGTK only recommends these. Without them, video and audio elements hang.
 Requires:       gstreamer1-plugins-good%{?_isa}
+# Opus and AAC parsers for Media Source Extensions, which streaming sites use.
+Requires:       gstreamer1-plugins-bad-free%{?_isa}
 # H.264 and AAC, from fedora-cisco-openh264 and ffmpeg-free.
 Recommends:     gstreamer1-plugin-openh264%{?_isa}
 Recommends:     gstreamer1-plugin-libav%{?_isa}

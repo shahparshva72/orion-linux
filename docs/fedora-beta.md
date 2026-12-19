@@ -32,7 +32,7 @@ The tarball is only for Fedora 43. Update Fedora and install the runtime depende
 ```sh
 sudo dnf upgrade --refresh
 sudo dnf install gtk4 libadwaita webkitgtk6.0 libsecret fontconfig pango \
-  libsoup3 glib-networking gstreamer1-plugins-good libpsl re2 glib2 openssl-libs libstdc++ bzip2-libs libwebp \
+  libsoup3 glib-networking gstreamer1-plugins-good gstreamer1-plugins-bad-free libpsl re2 glib2 openssl-libs libstdc++ bzip2-libs libwebp \
   'libcurl.so.4()(64bit)'
 ```
 
