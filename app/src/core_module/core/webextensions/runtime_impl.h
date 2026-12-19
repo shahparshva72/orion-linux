@@ -124,6 +124,7 @@ public:
         orion::ExtensionId extension_id,
         WebExtensionDocumentKind kind) const override;
     void configure_web_view(orion::bridge::WebViewBridge& web_view) override;
+    void document_ended(orion::bridge::WebViewBridge& web_view) override;
     void sendMessage(
         v2::Promise<rfl::Generic> promise, const int& tab_id,
         const rfl::Generic& message, const v2::TabsSendMessageOptions* options) override;

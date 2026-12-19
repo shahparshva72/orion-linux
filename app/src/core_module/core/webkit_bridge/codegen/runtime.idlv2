@@ -145,6 +145,7 @@ dictionary MessageSender {
 
 [AdditionalProperties=false]
 dictionary RuntimeInternalMessageSender {
+    optional boolean tabMessage;
     optional tabs.Tab tab;
     optional integer frameId;
     optional string socket;

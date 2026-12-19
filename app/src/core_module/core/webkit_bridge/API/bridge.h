@@ -891,6 +891,7 @@ public:
     WebViewBridge& operator=(const WebViewBridge& other) = delete;
 
     [[nodiscard]] HostAttachment attach(WebViewHost& host);
+    void document_ended();
     void web_view_call(
         const std::string& body, const std::string& argument0_json,
         const std::string& script_world = {}) const;

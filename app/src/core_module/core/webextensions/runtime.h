@@ -52,6 +52,7 @@ public:
         WebExtensionDocumentKind kind) const = 0;
 
     virtual void configure_web_view(orion::bridge::WebViewBridge& web_view) = 0;
+    virtual void document_ended(orion::bridge::WebViewBridge& web_view) = 0;
     virtual void update_content_scripts(
         orion::bridge::WebViewBridge& web_view, const WebExtensionList& added,
         const std::vector<orion::ExtensionId>& removed) = 0;

@@ -1,4 +1,5 @@
 #include <core/webkit_bridge/API/bridge.h>
+#include <core/webextensions/runtime.h>
 
 #include <cassert>
 
@@ -31,9 +32,17 @@ WebViewBridge::detach(WebViewHost& host)
 {
     if(m_host != &host) return;
     m_host = nullptr;
+    document_ended();
     if(auto parent = m_parent.lock()) {
         parent->remove_web_view_bridge(*this);
     }
+}
+
+void
+WebViewBridge::document_ended()
+{
+    auto parent = m_parent.lock();
+    if(parent && parent->runtime()) parent->runtime()->document_ended(*this);
 }
 
 void

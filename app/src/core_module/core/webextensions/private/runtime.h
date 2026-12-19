@@ -30,6 +30,8 @@ public:
     void reload(v2::Promise<void> promise) override;
 
 protected:
+    void cancel_messages(orion::bridge::WebViewBridge& view,
+        const std::string* removed_extension = nullptr);
     void dispatch_message(
         v2::Promise<rfl::Generic> promise, const std::string& target,
         const rfl::Generic& message, std::optional<int> tab_id, bool top_frame);
@@ -42,6 +44,7 @@ private:
         v2::Promise<rfl::Generic> promise;
         size_t remaining_listeners;
         std::string target_extension_id;
+        std::weak_ptr<orion::bridge::WebViewBridge> target_tab;
     };
     struct PortConnection {
         std::string source_extension_id;

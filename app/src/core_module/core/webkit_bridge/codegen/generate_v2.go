@@ -1797,6 +1797,9 @@ public:
         it->second.erase(ListenerKey{script_world, listener});
         if(it->second.empty()) m_listeners.erase(it);
     }
+    void removeListeners(orion::bridge::WebViewBridge& webview) {
+        m_listeners.erase(webview.weak_from_this());
+    }
     void removeListeners(orion::bridge::WebViewBridge& webview, const std::string& script_world) {
         auto it = m_listeners.find(webview.weak_from_this());
         if(it == m_listeners.end()) return;

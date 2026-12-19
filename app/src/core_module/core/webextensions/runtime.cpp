@@ -979,6 +979,14 @@ WebExtensionsRuntimeImpl::configure_web_view(
 }
 
 void
+WebExtensionsRuntimeImpl::document_ended(orion::bridge::WebViewBridge& web_view)
+{
+    cancel_messages(web_view);
+    __onMessage.removeListeners(web_view);
+    __onMessageExternal.removeListeners(web_view);
+}
+
+void
 WebExtensionsRuntimeImpl::update_content_scripts(
     orion::bridge::WebViewBridge& web_view_bridge, const WebExtensionList& added,
     const std::vector<orion::ExtensionId>& removed)
@@ -987,6 +995,7 @@ WebExtensionsRuntimeImpl::update_content_scripts(
     if(!host) return;
     for(const auto& id : removed) {
         const auto world = content_script_world(id);
+        cancel_messages(web_view_bridge, &id.value);
         __onMessage.removeListeners(web_view_bridge, world);
         host->web_view_remove_content_scripts(world);
     }

@@ -228,12 +228,16 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
 
     function wrapMessageEvent(context, target) {
         const entries = [];
+        const pendingTabReplies = new Set();
         // Native notifications run in the main frame. A child frame's listener
         // ID can refer to a different callback there.
         const canReceive = window === window.top;
         // Retire listeners with their document, including on navigations to
         // excluded pages, and restore them on back/forward cache hits.
         window.addEventListener("pagehide", () => {
+            for(const complete of pendingTabReplies) {
+                complete(false, undefined, "The message port closed before a response was received.");
+            }
             for(const {wrapped} of entries) target.removeListener(wrapped);
         });
         window.addEventListener("pageshow", (event) => {
@@ -249,11 +253,13 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
                     const complete = (responded, response, error) => {
                         if(completed) return;
                         completed = true;
+                        pendingTabReplies.delete(complete);
                         const args = {requestId: sender.requestId, responded};
                         if(response !== undefined) args.response = response;
                         if(error) args.error = error;
                         consume(context.invokeNative("__sendMessageResponse", args));
                     };
+                    if(sender.tabMessage) pendingTabReplies.add(complete);
                     const sendResponse = (response) => complete(true, response);
                     let result;
                     try {
@@ -432,10 +438,16 @@ RuntimeImpl::dispatch_message(
         }
     }
     sender.requestId = source_extension_id + ":" + std::to_string(m_next_request_id++);
-    auto recipient = [source = webview, source_world = promise.script_world(), tab_id](
+    if(tab_id) sender.tabMessage = true;
+    std::weak_ptr<orion::bridge::WebViewBridge> target_tab;
+    auto recipient = [source = webview, source_world = promise.script_world(), tab_id, &target_tab](
                          auto& candidate, const auto& registration) {
         const bool content = registration.security_profile == v2::SecurityProfile::ContentScript;
-        if(tab_id) return content && candidate.web_view_tab_id() == tab_id;
+        if(tab_id) {
+            if(!content || candidate.web_view_tab_id() != tab_id) return false;
+            target_tab = candidate.weak_from_this();
+            return true;
+        }
         if(content) return false;
         return &candidate != source.get() || registration.script_world != source_world;
     };
@@ -447,9 +459,30 @@ RuntimeImpl::dispatch_message(
         return;
     }
 
-    m_pending_messages.emplace(sender.requestId.value(), PendingMessage {promise, listener_count, target});
+    m_pending_messages.emplace(sender.requestId.value(), PendingMessage {promise, listener_count, target, target_tab});
     const v2::RuntimeInternalMessageSender sender_view = v2::from_storage(sender);
     listeners.notify_extension_if(target, recipient, message, sender_view);
+}
+
+void
+RuntimeImpl::cancel_messages(orion::bridge::WebViewBridge& view,
+    const std::string* removed_extension)
+{
+    for(auto it = m_pending_messages.begin(); it != m_pending_messages.end();) {
+        auto& pending = it->second;
+        // Promise IDs are local to a document. Never deliver a late reply
+        // to a new document that happens to reuse the same ID.
+        if(pending.promise.webview().lock().get() == &view &&
+            (!removed_extension || pending.promise.extension_id() == *removed_extension)) {
+            it = m_pending_messages.erase(it);
+        } else if(pending.target_tab.lock().get() == &view &&
+            (!removed_extension || pending.target_extension_id == *removed_extension)) {
+            pending.promise.reject("The message port closed before a response was received.");
+            it = m_pending_messages.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void
