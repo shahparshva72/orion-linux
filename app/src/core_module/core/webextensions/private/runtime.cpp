@@ -234,14 +234,15 @@ RuntimeImpl::script_source_for_extension(WebExtension* extension)
         const canReceive = window === window.top;
         // Retire listeners with their document, including on navigations to
         // excluded pages, and restore them on back/forward cache hits.
-        window.addEventListener("pagehide", () => {
+        window.addEventListener("pagehide", (event) => {
+            if(!event.isTrusted) return;
             for(const complete of pendingTabReplies) {
                 complete(false, undefined, "The message port closed before a response was received.");
             }
             for(const {wrapped} of entries) target.removeListener(wrapped);
         });
         window.addEventListener("pageshow", (event) => {
-            if(canReceive && event.persisted) {
+            if(canReceive && event.isTrusted && event.persisted) {
                 for(const {wrapped} of entries) target.addListener(wrapped);
             }
         });

@@ -11,7 +11,11 @@ const script = source.split('R"v2runtime(').slice(1)
     .map(part => part.split(')v2runtime"')[0]).join("0");
 
 function receive(callback) {
-    const window = new EventTarget();
+    // Model browser lifecycle notifications separately from page-generated events.
+    const handlers = new Map();
+    const window = {
+        addEventListener(type, handler) { handlers.set(type, handler); }
+    };
     window.top = window;
     runInNewContext(script, { window });
     const replies = [];
@@ -31,11 +35,38 @@ function receive(callback) {
     for (const listener of listeners) {
         listener("ping", { requestId: "abc", tabMessage: true });
     }
-    return { replies, hide() {
-        window.dispatchEvent(new Event("pagehide"));
-        assert.equal(listeners.size, 0);
-    } };
+    return {
+        replies, listeners,
+        hide() {
+            handlers.get("pagehide")({ isTrusted: true });
+            assert.equal(listeners.size, 0);
+        },
+        show(isTrusted) {
+            handlers.get("pageshow")({ isTrusted, persisted: true });
+        },
+        syntheticHide() {
+            handlers.get("pagehide")(new Event("pagehide"));
+        }
+    };
 }
+
+test("page-generated events leave listeners and outstanding replies intact", async () => {
+    const receiver = receive(() => Promise.resolve("pong"));
+    receiver.syntheticHide();
+    assert.equal(receiver.listeners.size, 1);
+    await Promise.resolve();
+    assert.equal(receiver.replies.length, 1);
+    assert.equal(receiver.replies[0].response, "pong");
+});
+
+test("only a browser cache restore re-registers a hidden listener", () => {
+    const receiver = receive(() => false);
+    receiver.hide();
+    receiver.show(false);
+    assert.equal(receiver.listeners.size, 0);
+    receiver.show(true);
+    assert.equal(receiver.listeners.size, 1);
+});
 
 test("pagehide cancels an outstanding callback exactly once", () => {
     let reply;
