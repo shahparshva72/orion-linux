@@ -239,6 +239,11 @@ ProfilesDb::update_password_item(UpdatePasswordItemQuery query, PasswordItemsCha
     }
 
     if (query.update_verification_key) {
+        if (query.verification_key != item.verification_key) {
+            PasswordItemDto candidate;
+            candidate.verification_key = query.verification_key;
+            VERIFY(fill_verification_code(&candidate));
+        }
         item.verification_key = query.verification_key;
     }
 
@@ -249,7 +254,7 @@ ProfilesDb::update_password_item(UpdatePasswordItemQuery query, PasswordItemsCha
     // store modified items
     VERIFY(m_password_storage->upsert_password_items(m_app_id.c_str(), all_items));
 
-    // The keyring already has the update. Like create, don't report it as failed.
+    // The keyring already has the update, and a new key was checked above.
     if (auto err = fill_verification_code(&item)) {
         LOG_ERROR(std::move(err));
     }
