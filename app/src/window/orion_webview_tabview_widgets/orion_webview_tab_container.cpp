@@ -24,6 +24,7 @@ namespace {
     {
         orion::TabId tab_id;
         orion::TabId parent_id;
+        std::optional<orion::Uri> pending_uri;
         std::vector<orion::gtk::GObjectPtr> property_bindings;
         orion::UnixTimeUtc64 last_active_time;
     };
@@ -177,6 +178,17 @@ orion_webview_tab_container_remove_child_content(OrionWebviewTabContainer* conta
 }
 
 void
+orion_webview_tab_container_load_uri(OrionWebviewTabContainer* container, orion::Uri uri)
+{
+    // The page already exists while its navigation history is being read.
+    // Tie the request to this tab even if the user switches tabs meanwhile.
+    if (auto* content = orion_webview_tab_container_get_content(container))
+        orion_webview_tab_content_load_uri(content, std::move(uri));
+    else
+        container->cpp_data.pending_uri = std::move(uri);
+}
+
+void
 orion_webview_tab_container_set_child_content(OrionWebviewTabContainer* container, OrionWebviewTabContent* content)
 {
     if(content)
@@ -230,6 +242,8 @@ orion_webview_tab_container_set_child_content(OrionWebviewTabContainer* containe
             property_bindings.emplace_back(G_OBJECT(g_object_ref(g_object_bind_property(content, "tls-status", container, "tls-status", G_BINDING_SYNC_CREATE))));
             property_bindings.emplace_back(G_OBJECT(g_object_ref(g_object_bind_property(content, "back-list", container, "back-list", G_BINDING_SYNC_CREATE))));
             property_bindings.emplace_back(G_OBJECT(g_object_ref(g_object_bind_property(content, "forward-list", container, "forward-list", G_BINDING_SYNC_CREATE))));
+            if (auto uri = std::exchange(container->cpp_data.pending_uri, std::nullopt))
+                orion_webview_tab_content_load_uri(content, std::move(*uri));
         }
     }
     else

@@ -11,6 +11,7 @@
 G_DECLARE_FINAL_TYPE(OrionWebviewTabContainer, orion_webview_tab_container, ORION, WEBVIEW_TAB_CONTAINER, GtkWidget)
 
 void orion_webview_tab_container_set_child_content(OrionWebviewTabContainer* container, OrionWebviewTabContent* content);
+void orion_webview_tab_container_load_uri(OrionWebviewTabContainer* container, orion::Uri uri);
 //can return NULL
 OrionWebviewTabContent* orion_webview_tab_container_get_content(OrionWebviewTabContainer* container);
 OrionWebviewTabContainer* orion_webview_tab_container_new(orion::TabId id, double seq_num);

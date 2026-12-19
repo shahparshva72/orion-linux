@@ -35,6 +35,9 @@ void close(orion::ProfileId profile_id);
 // Closes all open profiles, see also: close(ProfileId)
 void close_all();
 
+// Use the same window type, private name and icon for new windows, popups and detached tabs.
+CreateWindowQuery new_tab_group_query(ProfileId profile_id, PrivateMode private_mode);
+
 /**
  * @brief Opens a new tab group window for the specified profile
  * 

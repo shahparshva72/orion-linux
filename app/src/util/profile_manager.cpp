@@ -200,48 +200,38 @@ find_unique_window_name(ProfileId profile_id, PrivateMode private_mode, std::fun
     });
 }
 
+CreateWindowQuery
+new_tab_group_query(ProfileId profile_id, PrivateMode private_mode)
+{
+    const bool is_private = private_mode == PrivateMode::yes;
+    return {
+        .profile_id = profile_id,
+        .template_name = is_private ? _("Private Window") : "",
+        .icon_name = is_private ? "hand-openyay-symbolic" : "window-flat-symbolic",
+        .is_tab_group = true,
+        .is_private = is_private,
+    };
+}
+
 void
 open_new_window_with_uri(
     orion::ProfileId profile_id, FocusMode focus_mode, PrivateMode private_mode, const std::string& uri)
 {
-    // Find a unique window name - relevant only for private windows
-    find_unique_window_name(profile_id, PrivateMode::yes,
-    [profile_id,focus_mode,private_mode,uri](std::string unique_private_name){
+    auto query = new_tab_group_query(profile_id, private_mode);
+    query.is_focus_mode = focus_mode == FocusMode::yes;
+    global_core_api->create_window(query, [profile_id,private_mode,uri](orion::CreateWindowReply reply){
+        VERIFY_LOG(reply.err);
+        orion::WindowId window_id = reply.id;
 
-        orion::CreateWindowQuery query{
-            .profile_id = profile_id,
-            .is_tab_group = true,
-            .is_focus_mode = (focus_mode == FocusMode::yes),
+        orion::CreateTabQuery tab{
+            .window_id = window_id,
+            .uri = uri,
         };
+        if (uri.empty() || uri == "orion://newtab/") tab.name = _("Start Page");
 
-        if (private_mode == PrivateMode::no) {
-            query.is_private = false;
-            query.icon_name = "window-flat-symbolic";
-            query.name = ""; // non-private (regular) tab group has always an empty name
-        } else {
-            query.is_private = true;
-            query.icon_name = "hand-openyay-symbolic";
-            query.name = unique_private_name;
-        }
-
-        global_core_api->create_window(query, [profile_id,private_mode,uri](orion::CreateWindowReply reply){
+        global_core_api->create_tab(tab, [profile_id,window_id,private_mode](orion::CreateTabReply reply){
             VERIFY_LOG(reply.err);
-            orion::WindowId window_id = reply.id;
-
-            orion::CreateTabQuery query{
-                .window_id = reply.id,
-                .uri = uri,
-            };
-
-            if (uri == "" || uri == "orion://newtab/") {
-                query.name = _("Start Page");
-            }
-
-            global_core_api->create_tab(query, [profile_id,window_id,private_mode](orion::CreateTabReply reply){
-                VERIFY_LOG(reply.err);
-                
-                open_window(profile_id, window_id, private_mode);
-            });
+            open_window(profile_id, window_id, private_mode);
         });
     });
 }
@@ -336,7 +326,10 @@ static void
 open_impl(orion::ProfileId profile_id, bool from_snapshot)
 {
     // A profile can reopen while another profile keeps the application alive.
-    profile_states[profile_id].is_quitting = false;
+    auto& state = profile_states[profile_id];
+    state.is_quitting = false;
+    state.app_opens_with = AppOpensWith::not_set;
+    state.preserve_windows_on_quit = false;
     register_window_change_observer(profile_id);
 
     orion::gtk::WeakRefWrapper app_weak(g_application_get_default());
@@ -672,6 +665,11 @@ end_private_session(OrionApp* app, ProfileId profile_id)
     auto& pending = profile_states[profile_id].pending_private_windows;
     if (pending) return;
     pending.emplace();
+    // Profile quit callbacks can be deferred until the entire application exits.
+    // Reset any preserved private tabs before another profile can reopen them.
+    if (get_app_opens_with(profile_id) == AppOpensWith::all_windows_from_last_session) {
+        global_core_api->reset_private_windows(profile_id, [](Error err) { VERIFY_LOG(err); });
+    }
     orion::gtk::WeakRefWrapper app_weak(app);
     orion_app_wait_for_profile_async_ops(app, profile_id, {PrivateMode::yes}, [profile_id,app_weak]{
         auto app_strong = app_weak.lock();

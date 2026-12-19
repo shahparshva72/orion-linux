@@ -21,7 +21,6 @@
 #include <common/src/file_system.h>
 
 #include <core/settings.h>
-#include <core/downloader.h>
 #include <core/platform/portal_secret/portal_secret.h>
 #include <core/platform/polkit/verify_password.h>
 #include <core/test/core_api_test.h>
@@ -41,6 +40,7 @@
 #include "util/kagi_service.h"
 #include "util/file_util.h"
 #include "util/download_cleanup.h"
+#include "util/downloads_util.h"
 #include "util/action_util.h"
 
 #include "platform/libsecret/libsecret.h"
@@ -74,7 +74,7 @@ namespace {
         orion::ObserverId downloads_observer;
         orion::ObserverId programmable_buttons_observer;
         std::vector<std::shared_ptr<OrionWebviewTabContent>> shared_tabs_vector;
-        std::map<orion::DownloadId, std::variant<std::monostate, std::shared_ptr<orion::Downloader>, orion::gtk::WeakRefWrapper>> downloads;
+        std::map<orion::DownloadId, orion::gtk::GObjectPtr> downloads;
         std::vector<orion::DownloadId> downloads_to_open;
         // Engaged until the default profile is ready, even for a launch without URLs.
         std::optional<std::vector<std::string>> startup_uris;
@@ -541,6 +541,11 @@ orion_app_cleanup_profile_resources(
             }
             app->cpp_data.web_view_factories.erase({profile_id, private_mode});
         }
+        if (private_mode == orion::PrivateMode::yes && !app->is_quitting) {
+            // Queue cleanup before opening any windows in the next private session.
+            global_core_api->delete_downloads({.profile_id = profile_id, .is_private = true, .include_active = true},
+                [](orion::DeleteDownloadsReply reply) { VERIFY_LOG(reply.err); });
+        }
     }
 
     bool profile_host_has_resources = false;
@@ -615,6 +620,12 @@ orion_app_wait_for_profile_async_ops(
         if(auto webview_factory = profile_world
                 ? orion_app_get_web_view_factory(*profile_world).lock()
                 : nullptr) {
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+            // End private transfers as soon as the last window closes, even
+            // while asynchronous filter operations retain the factory.
+            if (private_mode == orion::PrivateMode::yes && !self->is_quitting)
+                orion::end_private_downloads(WEBKIT_NETWORK_SESSION(webview_factory->network_session()));
+#endif
             orion::contentblock::cancel_all_content_filter_store_ops(
                 webview_factory.get(),
                 complete_cb
@@ -891,6 +902,17 @@ orion_app_quit()
 
     app->is_quitting = true;
 
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+    // Cancel before deleting download records or stopping the core run loop.
+    // Keep the registry intact until teardown. Take strong references in case
+    // cancelling a transfer synchronously unregisters it.
+    std::vector<orion::gtk::StrongRefWrapper> downloads;
+    for (const auto& [id, download] : app->cpp_data.downloads)
+        downloads.emplace_back(download.get());
+    for (const auto& download : downloads)
+        webkit_download_cancel(WEBKIT_DOWNLOAD(download.get()));
+#endif
+
     auto continue_quit = [app](bool preserve_windows_on_quit){
         app->preserve_windows_on_quit = preserve_windows_on_quit;
 
@@ -1108,30 +1130,24 @@ orion_app_add_shared_pinned_tab(OrionApp* app, OrionWebviewTabContent* content)
     }
 }
 
-std::variant<std::monostate, std::shared_ptr<orion::Downloader>, orion::gtk::WeakRefWrapper>
-orion_app_get_downloader_for_id(OrionApp* app, orion::DownloadId id)
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+WebKitDownload*
+orion_app_get_download(OrionApp* app, orion::DownloadId id)
 {
-    if(app->cpp_data.downloads.contains(id))
-    {
-        return app->cpp_data.downloads[id];
-    }
-    else
-    {
-        return std::monostate{};
-    }
+    auto it = app->cpp_data.downloads.find(id);
+    return it == app->cpp_data.downloads.end() ? nullptr : WEBKIT_DOWNLOAD(it->second.get());
 }
 
 void
-orion_app_add_download_with_id(OrionApp* app, std::variant<std::monostate, std::shared_ptr<orion::Downloader>, orion::gtk::WeakRefWrapper> downloader, orion::DownloadId id)
+orion_app_set_download(OrionApp* app, orion::DownloadId id, WebKitDownload* download)
 {
-    app->cpp_data.downloads[id]=downloader;
+    if (download)
+        app->cpp_data.downloads[id].reset(G_OBJECT(g_object_ref(download)));
+    else
+        app->cpp_data.downloads.erase(id);
 }
 
-bool
-orion_app_remove_download_for_id(OrionApp* app, orion::DownloadId id)
-{
-    return app->cpp_data.downloads.erase(id);
-}
+#endif
 
 void
 orion_app_update_theme(OrionApp* app, orion::ProfileId profile_id)
@@ -1791,25 +1807,6 @@ orion_app_cleanup(OrionApp* self)
     orion::log_verbose("orion_app_cleanup");
 
     global_core_api->set_filter_list_auto_update_handler({});
-
-    for(auto& pair : self->cpp_data.downloads)
-    {
-        auto& download = pair.second;
-        if(const std::shared_ptr<orion::Downloader>* downloader = std::get_if<std::shared_ptr<orion::Downloader>>(&download))
-        {
-            (*downloader)->cancel();
-        }
-#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
-        else if(const orion::gtk::WeakRefWrapper* downloader = std::get_if<orion::gtk::WeakRefWrapper>(&download))
-        {
-            auto downloader_strong = (*downloader).lock();
-            if(downloader_strong)
-            {
-                webkit_download_cancel(WEBKIT_DOWNLOAD(downloader_strong.get()));
-            }
-        }
-#endif
-    }
 
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
     for(auto& pair : self->cpp_data.webkit_user_scripts)

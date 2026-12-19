@@ -46,12 +46,13 @@ ProfilesDb::create_undo_redo_tab_step(
         window = windows[0];
     }
 
+    const char* step_table = window.is_private ? "temp.private_undo_redo_tab_steps" : "undo_redo_tab_steps";
     // delete redo steps
     {
-        std::string sql = R"(
-            DELETE FROM undo_redo_tab_steps
+        std::string sql = std::format(R"(
+            DELETE FROM {}
             WHERE window_id = ?1 AND seq_num > ?2;
-        )";
+        )", step_table);
 
         std::vector<DbVariant> args = {
             query.window_id.value,
@@ -97,10 +98,10 @@ ProfilesDb::create_undo_redo_tab_step(
     }
 
     std::string sql = std::format(R"(
-        INSERT INTO undo_redo_tab_steps ({})
+        INSERT INTO {} ({})
         VALUES ({})
         RETURNING {};
-    )", Db::join_strings(get_undo_redo_tab_step_columns(), ", "),
+    )", step_table, Db::join_strings(get_undo_redo_tab_step_columns(), ", "),
         Db::make_placeholders(get_undo_redo_tab_step_columns().size()),
         Db::join_strings(get_undo_redo_tab_step_columns(), ", ")
     );
@@ -110,6 +111,7 @@ ProfilesDb::create_undo_redo_tab_step(
         query.window_id.value,
         window.undo_redo_tab_step_seq_num,
     };
+    if (window.is_private) args.front() = m_next_private_undo_step_id--;
 
     DbStmt stmt;
     VERIFY(m_db->query(sql, args, &stmt));
@@ -143,6 +145,7 @@ ProfilesDb::create_undo_redo_tab_step(
             VERIFY(get_tabs({tab_id}, &tabs));
             RAISE_CHECK(!tabs.empty());
             tab = tabs[0];
+            RAISE_CHECK(tab.is_private == window.is_private);
         }
         UndoRedoTabId undo_redo_tab_id{};
         {
@@ -156,6 +159,9 @@ ProfilesDb::create_undo_redo_tab_step(
                 .is_pinned = tab.is_pinned,
                 .icon_name = tab.icon_name,
                 .session_state = tab.session_state,
+                .back_forward_list_index = tab.back_forward_list_index,
+                .webkit_back_forward_list_index = tab.webkit_back_forward_list_index,
+                .merged_back_forward_list_length = tab.merged_back_forward_list_length,
             };
 
             VERIFY(create_undo_redo_tab(query, &undo_redo_tab_id));
@@ -212,7 +218,7 @@ ProfilesDb::is_undo_redo_tab_step_available(
 
         std::string sql = std::format(R"(
             SELECT 1
-            FROM undo_redo_tab_steps
+            FROM temp.all_undo_redo_tab_steps
             WHERE window_id = ?1 AND {};
         )", where_clause);
 
@@ -409,8 +415,8 @@ ProfilesDb::get_undo_redo_tab_steps(
 
     std::string sql = std::format(R"(
         SELECT {}
-        FROM undo_redo_tab_steps
-        WHERE id IN ({});
+        FROM temp.all_undo_redo_tab_steps
+        WHERE id IN ({}) ORDER BY seq_num;
     )", Db::join_strings(get_undo_redo_tab_step_columns(), ", "),
         Db::make_placeholders(ids.size())
     );
@@ -440,7 +446,7 @@ ProfilesDb::get_undo_redo_tab_step_id(
 
     std::string sql = std::format(R"(
         SELECT id
-        FROM undo_redo_tab_steps
+        FROM temp.all_undo_redo_tab_steps
         WHERE window_id = ?1 AND seq_num = ?2;
     )");
 
@@ -470,7 +476,7 @@ ProfilesDb::get_undo_redo_tab_step_ids(
 
     std::string sql = std::format(R"(
         SELECT id
-        FROM undo_redo_tab_steps
+        FROM temp.all_undo_redo_tab_steps
         WHERE window_id = ?1
         ORDER BY seq_num ASC;
     )");

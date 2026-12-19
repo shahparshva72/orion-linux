@@ -323,6 +323,14 @@ message(LIBADWAITA1_VERSION=${LIBADWAITA1_VERSION})
 
 add_subdirectory(src)
 
+add_executable(downloads-storage-test EXCLUDE_FROM_ALL
+    src/test/downloads_storage_test.cpp
+    src/util/downloads_util.cpp
+)
+target_compile_features(downloads-storage-test PRIVATE cxx_std_20)
+target_include_directories(downloads-storage-test PRIVATE src)
+target_link_libraries(downloads-storage-test PRIVATE orion_core PkgConfig::GIO_UNIX)
+
 add_dependencies(${APPLICATION_COMMAND} webextensions)
 
 target_link_libraries(${APPLICATION_COMMAND}

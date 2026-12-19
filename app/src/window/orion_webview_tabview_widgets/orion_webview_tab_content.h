@@ -18,6 +18,7 @@ enum class UpdateBackend { no, yes };
 OrionWebviewTabContent* orion_webview_tab_content_new_from_dto(orion::TabDto dto, std::vector<orion::TabBackForwardListEntryDto> back_forward_list);
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 OrionWebviewTabContent* orion_webview_tab_content_new_from_webview(orion::TabId id, OrionWebkitWebview* source);
+void orion_webview_tab_content_save_navigation(OrionWebviewTabContent* content, GBytes* snapshot = nullptr);
 #endif
 
 gboolean orion_webview_tab_content_can_go_back(OrionWebviewTabContent* content);

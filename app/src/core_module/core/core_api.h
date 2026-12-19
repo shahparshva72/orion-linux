@@ -338,6 +338,7 @@ public:
     // Does nothing if the window does not exist.
     // This should always be called with an owning window_id (the window that owns a UI window).
     void close_window(WindowId window_id, Cb<Error> cb);
+    void reset_private_windows(ProfileId profile_id, Cb<Error> cb);
 
     // Increases the internal count of UI windows. Returns new value of the count.
     int64_t ref_ui_window();
@@ -393,6 +394,7 @@ public:
     void db_create_tab(TabId tab_id, CreateTabQuery query, Cb<CreateTabReply> cb);
     void db_delete_tabs(const std::vector<TabId>& ids, Cb<Error> cb);
     void update_tab(UpdateTabQuery query, Cb<Error> cb);
+    void save_tab_navigation(UpdateTabQuery query, std::vector<TabBackForwardListEntryDto> entries, Cb<Error> cb);
     void update_tabs(const std::vector<UpdateTabQuery>& queries, Cb<Error> cb);
     void move_tab(MoveTabQuery query, Cb<Error> cb);
     Observable<TabsChange>& tabs_change() const { return *m_tabs_change; }
@@ -1052,6 +1054,8 @@ public:
     //-------------------------------------------------------------------------
 
     void create_download(CreateDownloadQuery query, Cb<CreateDownloadReply> cb);
+    // Return the updated row only if this request claimed the transfer.
+    void begin_download_restart(ProfileId profile_id, DownloadId id, Cb<GetDownloadsReply> cb);
     // For each query, if update_operation_state is true and operation_state is DownloadOperationState::finished and
     // settings::general::remove_download_items_mode is set to RemoveDownloadItemsMode::upon_successful_download,
     // then the download will be removed from the database during the update operation.

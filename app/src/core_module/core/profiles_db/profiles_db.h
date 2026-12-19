@@ -187,6 +187,7 @@ public:
     //intentionally does not return the shared_pinned_tabs_window_id
     Error get_window_ids(GetWindowIdsQuery query, std::vector<WindowId>* ids);
     Error get_windows(const std::vector<WindowId>& ids, std::vector<WindowDto>* windows);
+    Error reset_private_windows(ProfileId profile_id, TabsChange* change = nullptr);
     WindowId allocate_window_id();
     Error create_window(CreateWindowQuery query, WindowId* window_id, WindowsChange* change);
     Error create_window(
@@ -659,6 +660,7 @@ private:
     std::vector<std::string> get_profile_columns() const;
     std::vector<std::string> get_window_columns() const;
     std::vector<std::string> get_tab_columns() const;
+    std::string get_tab_read_columns() const;
     std::vector<std::string> get_snapshot_tab_columns() const;
     std::vector<std::string> get_recently_closed_tab_columns() const;
     std::vector<std::string> get_recently_closed_window_columns() const;
@@ -674,8 +676,8 @@ private:
     std::vector<std::string> get_programmable_button_columns() const;
 
     void load_profile_from_stmt(const DbStmt& stmt, ProfileDto* profile) const;
-    void load_window_from_stmt(const DbStmt& stmt, WindowDto* window) const;
-    void load_tab_from_stmt(const DbStmt& stmt, TabDto* tab) const;
+    Error load_window_from_stmt(const DbStmt& stmt, WindowDto* window) const;
+    Error load_tab_from_stmt(const DbStmt& stmt, TabDto* tab) const;
     void load_snapshot_tab_from_stmt(const DbStmt& stmt, SnapshotTab* snapshot) const;
     void load_recently_closed_tab_from_stmt(const DbStmt& stmt, RecentlyClosedTabDto* tab) const;
     void load_recently_closed_window_from_stmt(const DbStmt& stmt, RecentlyClosedWindowDto* tab) const;
@@ -697,6 +699,10 @@ private:
     PasswordStorage* m_password_storage = nullptr;
     std::atomic<int64_t> m_max_window_id = 0;
     std::atomic<int64_t> m_max_tab_id = 0;
+    // Assigned on the disk thread. Never reuse an ID from an earlier private session.
+    int64_t m_next_private_download_id = -1;
+    int64_t m_next_private_undo_step_id = -1;
+    int64_t m_next_private_undo_tab_id = -1;
 };
 
 struct BookmarkSeqNumExistsQuery {

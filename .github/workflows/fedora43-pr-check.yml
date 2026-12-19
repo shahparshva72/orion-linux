@@ -60,6 +60,11 @@ jobs:
         cmake --build build/fedora43-beta --target oriongtk orion_core orion_sync
         cmake --install build/fedora43-beta
 
+    - name: Test download storage, cleanup and Move to Trash
+      run: |
+        cmake --build build/fedora43-beta --target downloads-storage-test
+        build/fedora43-beta/app/downloads-storage-test
+
     - name: Check installed desktop entry and headless startup
       working-directory: install/fedora43-beta
       run: |

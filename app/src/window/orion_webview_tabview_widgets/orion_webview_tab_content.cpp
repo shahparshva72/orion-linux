@@ -22,6 +22,7 @@
 #include "util/custom_uri_util.h"
 #include "util/menu_util.h"
 #include "util/dialog_util.h"
+#include "util/downloads_util.h"
 #include "util/action_util.h"
 #include "util/css_util.h"
 #include "util/jsc_util.h"
@@ -462,29 +463,18 @@ snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
 {
     auto content_strong = content_weak.lock();
     if (!content_strong) return;
-    auto content = ORION_WEBVIEW_TAB_CONTENT(content_strong.get());
+    orion_webview_tab_content_save_navigation(ORION_WEBVIEW_TAB_CONTENT(content_strong.get()), buffer);
+}
 
-    GtkRoot* root = gtk_widget_get_root(GTK_WIDGET(content));
-    if (!root) {
-        orion::log_verbose("snapshot_cb: tab content not yet parented to a window, skipping");
+void
+orion_webview_tab_content_save_navigation(OrionWebviewTabContent* content, GBytes* snapshot)
+{
+    if (!content->content_webview || content->is_suspended || (content->current_widget && !content->is_on_custom_widget))
         return;
-    }
+    GtkRoot* root = gtk_widget_get_root(GTK_WIDGET(content));
+    if (!root) return;
     MainWindow* main_window = MAIN_WINDOW(root);
 
-    std::vector<uint8_t> snapshot_data{};
-    if(buffer)
-    {
-        gsize size;
-        gconstpointer data = g_bytes_get_data(buffer, &size);
-        snapshot_data.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data)+size);
-    }
-    else {
-        orion::log_verbose("snapshot_cb: no snapshot data received");
-    }
-    if(!snapshot_data.size())
-    {
-        return;
-    }
     // A snapshot can finish before WebKit has committed the initial page.
     // Keep the launch URI and saved history until the view has a real entry.
     auto* history = webkit_web_view_get_back_forward_list(content->content_webview);
@@ -503,15 +493,19 @@ snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
     tab_query.webkit_back_forward_list_index = content->webview_current_back_forward_index;
     tab_query.update_merged_back_forward_list_length = content->back_forward_list_len;
     tab_query.merged_back_forward_list_length = content->back_forward_list_len;
-    tab_query.update_snapshot_image = true;
-    tab_query.snapshot_image = std::move(snapshot_data);
+    if (snapshot && g_bytes_get_size(snapshot)) {
+        gsize size;
+        auto* data = static_cast<const uint8_t*>(g_bytes_get_data(snapshot, &size));
+        tab_query.update_snapshot_image = true;
+        tab_query.snapshot_image.assign(data, data + size);
+    }
 
     save_webkit_session(tab_query, content->content_webview);
-
-
     orion::gtk::WeakRefWrapper main_window_weak(main_window);
 
-    global_core_api->update_tab(tab_query, [main_window_weak](orion::Error err){
+    global_core_api->save_tab_navigation(std::move(tab_query), content->custom_uris_back_forward_list,
+    [main_window_weak](orion::Error err){
+        if (err.code() == orion::ErrorCode::not_found) return; // The tab closed during the snapshot.
         VERIFY_LOG(err);
 
         auto main_window_strong = main_window_weak.lock();
@@ -520,33 +514,6 @@ snapshot_cb(GBytes* buffer, orion::gtk::WeakRefWrapper content_weak)
         
         // Refresh bookmarked state of the current web page
         main_window_refresh_bookmark_icon(main_window);
-    });
-
-
-    // NOTE: This could technically leave the tab in an inconsistent state if the application tries to exit
-    // during as no new actions can be queued by main thread
-    // it would probably be best to either save back forward list incrementally or implement backend functionality
-    // that also saves back forward list entries in the same transaction as the tab update
-
-    orion::DeleteTabBackForwardListEntriesQuery query{};
-    query.start_webkit_index = 0;
-    query.tab_id = content->id;
-    
-    global_core_api->delete_tab_back_forward_list_entries(query,
-    [back_forward_list=content->custom_uris_back_forward_list](orion::Error err){
-        VERIFY_LOG(err);
-
-        for(orion::TabBackForwardListEntryDto entry : back_forward_list)
-        {
-            orion::CreateTabBackForwardListEntryQuery query{};
-            query.tab_id = entry.tab_id;
-            query.uri = entry.uri;
-            query.webkit_index = entry.webkit_index;
-            global_core_api->create_tab_back_forward_list_entry(query,
-            [](orion::CreateTabBackForwardListEntryReply reply){
-                VERIFY_LOG(reply.err);
-            });
-        }
     });
 }
 
@@ -1835,6 +1802,7 @@ on_webview_title_changed(WebKitWebView* self, GParamSpec* pspec, OrionWebviewTab
             .update_name = true,
         };
         global_core_api->update_tab(tab_query, [](orion::Error err){
+            if (err.code() == orion::ErrorCode::not_found) return; // Late title change after close.
             VERIFY_LOG(err);
         });
     }
@@ -3608,12 +3576,18 @@ orion_webview_tab_content_check_reader_mode(OrionWebviewTabContent* content)
 
 static void
 on_webview_resource_load_started(
-    WebKitWebView*, WebKitWebResource*, WebKitURIRequest* request, gpointer user_data)
+    WebKitWebView* view, WebKitWebResource* resource, WebKitURIRequest* request, gpointer user_data)
 {
     OrionWebviewTabContent* content = ORION_WEBVIEW_TAB_CONTENT(user_data);
     const char* uri = webkit_uri_request_get_uri(request);
     if (!uri)
         return;
+
+    // A navigation converted to a download after a redirect only exposes
+    // the last request. Keep the original with this resource until commit.
+    if (resource == webkit_web_view_get_main_resource(view))
+        g_object_set_data_full(G_OBJECT(resource), orion::main_resource_request_key,
+            g_object_ref(request), g_object_unref);
 
     std::string domain = orion::registrable_domain_from_uri(uri);
     if (!domain.empty()
@@ -3644,6 +3618,8 @@ on_webview_load_changed(WebKitWebView* self, WebKitLoadEvent event, gpointer use
         content->current_page_resource_domains.clear();
         g_signal_emit(content, obj_signals[SIG_CURRENT_PAGE_RESOURCES_CHANGED], 0);
     } else if (event == WEBKIT_LOAD_COMMITTED) {
+        if (auto* resource = webkit_web_view_get_main_resource(self))
+            g_object_set_data(G_OBJECT(resource), orion::main_resource_request_key, nullptr);
         content->cpp_data.uncommitted_uri.clear();
     }
 
@@ -3896,6 +3872,13 @@ orion_webview_tab_content_load_uri(OrionWebviewTabContent* content, orion::Uri u
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
     if(!uri.uri().length())
     {
+        return;
+    }
+
+    // The factory is already creating the initial WebKit view for this tab.
+    // Apply the most recent navigation after restore instead of creating a second view.
+    if (!content->content_webview && content->dto) {
+        content->uri = std::move(uri);
         return;
     }
 
@@ -4523,16 +4506,14 @@ orion_webview_tab_content_apply_dto(OrionWebviewTabContent* content, orion::TabD
 static void
 orion_webview_tab_content_web_view_constructed(OrionWebviewTabContent* content)
 {
-    if(content->uri) {
-        auto& uri = content->uri.value();
-        if(strlen(uri.uri().c_str())) orion_webview_tab_content_load_uri(content, uri);
-    }
-
     if(content->dto) {
         content->is_initial_load = true;
         auto& dto = content->dto.value();
         orion_webview_tab_content_apply_dto(content, dto);
+        content->dto.reset();
     }
+    if (auto uri = std::exchange(content->uri, std::nullopt))
+        orion_webview_tab_content_load_uri(content, std::move(*uri));
 }
 #endif // defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 

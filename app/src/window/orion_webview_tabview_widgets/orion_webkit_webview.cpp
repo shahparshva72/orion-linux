@@ -37,6 +37,7 @@
 #include "util/file_util.h"
 #include "util/html_injector.h"
 #include "util/ref_util.h"
+#include "util/profile_manager.h"
 #include "util/enum_util.h"
 #include "util/action_util.h"
 #include "util/variant_util.h"
@@ -1922,11 +1923,7 @@ open_popup_window(std::shared_ptr<OrionWebkitWebview> popup_view,
                   orion::ProfileId profile_id,
                   orion::PrivateMode private_mode)
 {
-    orion::CreateWindowQuery win_query{};
-    win_query.profile_id = profile_id;
-    win_query.icon_name = "window-flat-symbolic";
-    win_query.is_tab_group = true;
-    win_query.is_private = private_mode == orion::PrivateMode::yes;
+    const auto win_query = orion::profile::new_tab_group_query(profile_id, private_mode);
 
     global_core_api->create_window(win_query,
         [popup_view, opener_weak, profile_id, private_mode](orion::CreateWindowReply win_reply)

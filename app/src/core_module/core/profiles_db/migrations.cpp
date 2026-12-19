@@ -1741,6 +1741,19 @@ profiles_db_migrations()
                     ON windows(profile_id, seq_num);
             )")
         },
+        DbMigration{
+            "0088.3e78c2d1-6c2b-473e-a3cd-6b20a4c126d0",
+            DbUp(R"(
+                -- Older records could come from a form submission. Only a known
+                -- GET can be repeated using the URL alone.
+                ALTER TABLE downloads ADD COLUMN is_get INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE downloads ADD COLUMN file_identity TEXT NOT NULL DEFAULT '';
+            )"),
+            DbDown(R"(
+                ALTER TABLE downloads DROP COLUMN file_identity;
+                ALTER TABLE downloads DROP COLUMN is_get;
+            )")
+        },
     };
 }
 

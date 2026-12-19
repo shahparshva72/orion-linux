@@ -28,7 +28,6 @@
 
 #include <core/core_api.h>
 #include <core/webkit_bridge.h>
-#include <core/downloader.h>
 #include <core/settings.h>
 #include <core/webextensions/runtime.h>
 #include <core/webextensions/extension.h>

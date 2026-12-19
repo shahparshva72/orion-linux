@@ -34,6 +34,7 @@ append_move_tab_submenu(MainWindow* win, TabId tab_id, GMenu* menu, TabType tab_
     defer([move_tab_submenu]{ g_object_unref(move_tab_submenu); });
 
     WindowId current_window_id = main_window_get_window_id(win);
+    const bool is_private = main_window_get_private_mode(win) == PrivateMode::yes;
 
     // Hack to avoid submenu name collisions in GMenu - this is needed specifically
     // because of AdwTabView menu model handling. This has to be a static variable
@@ -46,11 +47,11 @@ append_move_tab_submenu(MainWindow* win, TabId tab_id, GMenu* menu, TabType tab_
     // we do not need to grab strong pointer to move_tab_submenu here because
     // it is reffed by g_menu_append_section calls below
     global_core_api->get_window_ids({.profile_id=profile_id},
-        [move_tab_submenu_weak,current_window_id,tab_id,profile_id,tab_type]
+        [move_tab_submenu_weak,current_window_id,tab_id,profile_id,tab_type,is_private]
         (GetWindowIdsReply reply){
             VERIFY_LOG(reply.err);
             global_core_api->get_windows(reply.ids,
-                [move_tab_submenu_weak,current_window_id,tab_id,profile_id,tab_type]
+                [move_tab_submenu_weak,current_window_id,tab_id,profile_id,tab_type,is_private]
                 (GetWindowsReply reply){
                     VERIFY_LOG(reply.err);
 
@@ -66,13 +67,13 @@ append_move_tab_submenu(MainWindow* win, TabId tab_id, GMenu* menu, TabType tab_
 
                     for(auto window : reply.windows)
                     {
-                        if(window.id == current_window_id || window.profile_id != profile_id) continue;
+                        if (window.id == current_window_id || window.profile_id != profile_id ||
+                            window.is_private != is_private) continue;
 
                         std::string label;
-                        if (window.is_tab_group && !window.is_private) {
+                        if (window.is_tab_group && window.name.empty()) {
                             label = orion::text::ngettext_string("%" PRId64 " Tab", "%" PRId64 " Tabs", window.num_tabs);
                         } else {
-                            // Saved Tab Group or Private Tab Group
                             label = orion::text::ellipsize_string(window.name, MAX_CONTEXT_MENU_USER_STRING_LENGTH);
                         }
 
@@ -99,7 +100,7 @@ append_move_tab_submenu(MainWindow* win, TabId tab_id, GMenu* menu, TabType tab_
 
     // we do not need to grab strong pointer to profile_submenu_weak here because
     // it is reffed by g_menu_append_submenu call below
-    global_core_api->get_profile_ids(
+    if (!is_private) global_core_api->get_profile_ids(
         [profile_submenu_weak,profile_id,tab_id,tab_type](GetProfileIdsReply reply){
             VERIFY_LOG(reply.err);
             global_core_api->get_profiles(reply.ids,
@@ -129,7 +130,7 @@ append_move_tab_submenu(MainWindow* win, TabId tab_id, GMenu* menu, TabType tab_
                 });
         });
 
-    {
+    if (!is_private) {
         GMenu* section = g_menu_new();
         defer([section]{ g_object_unref(section); });
         g_menu_append_submenu(section, /*orion::gtk::append_invisible_unicode_suffix(*/_("Profile")/*,
@@ -151,11 +152,11 @@ append_move_tab_submenu(MainWindow* win, TabId tab_id, GMenu* menu, TabType tab_
             );
         }
 
-        if (tab_type == TabType::tree) {
+        if (!is_private && tab_type == TabType::tree) {
             menu_append_action_with_int64_target(section, _("Move Tree to New In-Place Window"),
                 "win.move-tab-tree-to-new-in-place-window", tab_id.value
             );
-        } else {
+        } else if (!is_private) {
             menu_append_action_with_int64_target(section, _("Move Tab to New In-Place Window"),
                 "win.move-tab-to-new-in-place-window", tab_id.value
             );
