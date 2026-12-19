@@ -24,6 +24,16 @@ class AttachmentServer(BaseHTTPRequestHandler):
         self.attachment()
 
     def do_GET(self):
+        if self.path == "/download-link":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"""<!doctype html><a href="/offline" download>Download</a>
+                <script>document.querySelector('a').click()</script>""")
+            return
+        if self.path == "/offline" and not self.server.finish.is_set():
+            self.server.requests.append(self.path)
+            return  # Close before sending any HTTP headers.
         if self.path in ("/", "/form", "/after-form"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -254,6 +264,19 @@ class DownloadsTest(NativeBrowserTest):
         self.assertEqual(self.wait_for_download("/expired", FAILED)["id"], download_id)
         self.assertEqual(self.server.requests, ["/expired", "/expired"])
         self.assertEqual(list(self.files.iterdir()), [])
+
+    def test_restart_before_first_response(self):
+        self.activate(self.window, "open-uri-in-current-tab", self.origin + "/download-link")
+        failed = self.wait_for_download("/offline", FAILED)
+        self.assertIn("/offline", self.server.requests)
+        self.assertTrue(failed["is_get"])
+        self.assertEqual(list(self.files.iterdir()), [])
+        self.server.finish.set()
+        self.activate(self.window, "resume-download", failed["id"])
+        result = self.wait_for_download("/offline", FINISHED)
+        self.assertEqual(result["id"], failed["id"])
+        self.assertEqual(result["name"], "notes.txt")
+        self.check_file(result)
 
     def test_restart_interrupted_download(self):
         self.server.hold_retry = True

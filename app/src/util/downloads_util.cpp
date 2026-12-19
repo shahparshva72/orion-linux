@@ -13,6 +13,7 @@
 
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 #include <common/src/time_util.h>
+#include <common/src/uri.h>
 #include <core/settings.h>
 #include <libsoup/soup.h>
 
@@ -122,8 +123,22 @@ on_received_data(WebKitDownload* download, guint64, DownloadContext* context)
     }, download);
 }
 
+static CreateDownloadQuery
+download_query(WebKitDownload* download, const DownloadContext& context)
+{
+    CreateDownloadQuery query{};
+    query.profile_id = context.profile_id;
+    query.is_private = context.is_private;
+    query.timestamp = tm::unix_time_utc64_now();
+    if (auto* request = webkit_download_get_request(download)) {
+        if (const char* uri = webkit_uri_request_get_uri(request)) query.origin_uri = uri;
+        query.is_get = g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0;
+    }
+    return query;
+}
+
 static void
-on_failed(WebKitDownload*, GError* error, DownloadContext* context)
+on_failed(WebKitDownload* download, GError* error, DownloadContext* context)
 {
     if (g_error_matches(error, WEBKIT_DOWNLOAD_ERROR, WEBKIT_DOWNLOAD_ERROR_DESTINATION))
         context->folder.clear();
@@ -131,6 +146,20 @@ on_failed(WebKitDownload*, GError* error, DownloadContext* context)
     if (context->result == DownloadOperationState::failed) return;
     context->result = g_error_matches(error, WEBKIT_DOWNLOAD_ERROR, WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER)
         ? DownloadOperationState::cancelled : DownloadOperationState::failed;
+
+    // Download Link to Disk can fail before WebKit asks for a destination.
+    // A retry already has an ID, and a response means row creation has begun.
+    if (context->result != DownloadOperationState::failed || context->id.value ||
+        webkit_download_get_response(download) || g_cancellable_is_cancelled(context->cancellable) ||
+        !running_app())
+        return;
+
+    auto query = download_query(download, *context);
+    query.name = std::filesystem::path(Uri::parse_strict(query.origin_uri.c_str()).path()).filename();
+    if (query.name.empty() || query.name == "." || query.name == "..") query.name = "download";
+    query.icon_string = "application-x-generic";
+    query.operation_state = DownloadOperationState::failed;
+    global_core_api->create_download(query, [](CreateDownloadReply reply) { VERIFY_LOG(reply.err); });
 }
 
 static int64_t
@@ -385,16 +414,11 @@ on_decide_destination(WebKitDownload* download, const gchar* suggested, Download
         return TRUE;
     }
 
-    CreateDownloadQuery query{};
-    query.profile_id = context->profile_id;
-    query.is_private = context->is_private;
+    auto query = download_query(download, *context);
     query.name = context->filename;
     query.total_size = context->expected_size;
-    query.timestamp = tm::unix_time_utc64_now();
     query.operation_state = DownloadOperationState::downloading;
     if (const char* uri = webkit_uri_response_get_uri(response)) query.origin_uri = uri;
-    auto* request = webkit_download_get_request(download);
-    query.is_get = request && g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0;
     if (const char* mime = webkit_uri_response_get_mime_type(response)) {
         g_autoptr(GIcon) icon = g_content_type_get_icon(mime);
         g_autofree char* name = g_icon_to_string(icon);
@@ -518,7 +542,9 @@ restart_download(WebKitNetworkSession* session, ProfileId profile_id, DownloadId
         auto* context = track_download(download);
         context->id = row.id;
         context->profile_id = row.profile_id;
-        context->filename = std::filesystem::path(row.name).filename();
+        // Before a destination was chosen the row may only have a URL label.
+        if (!row.path.empty())
+            context->filename = std::filesystem::path(row.name).filename();
         context->folder = row.path;
         orion_app_set_download(app, row.id, download);
     });
