@@ -68,7 +68,7 @@ downloads_button_content_dispose(GObject* gobject)
     if(self->failed_marker)
     {
         gtk_widget_unparent(GTK_WIDGET(self->failed_marker));
-        self->finished_marker = NULL;
+        self->failed_marker = NULL;
     }
     G_OBJECT_CLASS(downloads_button_content_parent_class)->dispose(gobject);
 }
@@ -121,89 +121,50 @@ static void
 downloads_button_content_bind_to_profile_id(DownloadsButtonContent* self, orion::ProfileId profile_id)
 {
     orion::gtk::WeakRefWrapper self_weak(self);
-
-    orion::GetDownloadIdsQuery query{};
-    query.profile_id = profile_id;
-    global_core_api->get_download_ids(query, [self_weak, profile_id](orion::GetDownloadIdsReply reply){
+    auto* window = MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(self)));
+    orion::GetDownloadIdsQuery query{
+        .profile_id = profile_id,
+        .is_private = main_window_get_private_mode(window) == orion::PrivateMode::yes,
+    };
+    global_core_api->get_downloads_by_query(query, [self_weak, query](orion::GetDownloadsReply reply) {
         VERIFY_LOG(reply.err);
-        global_core_api->get_downloads(reply.ids, [self_weak, profile_id](orion::GetDownloadsReply reply){
-            VERIFY_LOG(reply.err);
-            auto self_strong = self_weak.lock();
-            if(self_strong)
-            {
-                DownloadsButtonContent* self = APP_DOWNLOADS_BUTTON_CONTENT(self_strong.get());
+        auto ref = self_weak.lock();
+        if (!ref) return;
+        auto* self = APP_DOWNLOADS_BUTTON_CONTENT(ref.get());
+        global_core_api->downloads_change().clear_observer(&self->cpp_data.downloads_observer);
+        self->cpp_data.active_downloads.clear();
+        for (const auto& item : reply.downloads) {
+            if (item.operation_state == orion::DownloadOperationState::downloading)
+                self->cpp_data.active_downloads[item.id] = {item.current_size, item.total_size};
+        }
+        downloads_button_content_active_downloads_notify(self);
 
-                if(self->cpp_data.downloads_observer != orion::ObserverId(0))
-                {
-                    global_core_api->downloads_change().remove_observer(self->cpp_data.downloads_observer);
-                    self->cpp_data.downloads_observer = orion::ObserverId(0);
-                }
-                self->cpp_data.active_downloads.clear();
-
-                for(auto& download_item : reply.downloads)
-                {
-                    if(download_item.operation_state == orion::DownloadOperationState::downloading)
-                    {
-                        self->cpp_data.active_downloads.insert_or_assign(download_item.id, std::pair{download_item.current_size, download_item.total_size});
+        self->cpp_data.downloads_observer = global_core_api->downloads_change().add_observer(
+        [self_weak, query](const orion::DownloadsChange& change) {
+            auto ref = self_weak.lock();
+            if (!ref) return;
+            auto* self = APP_DOWNLOADS_BUTTON_CONTENT(ref.get());
+            auto& active = self->cpp_data.active_downloads;
+            bool changed = false;
+            for (const auto* rows : {&change.created, &change.updated}) {
+                for (const auto& item : *rows) {
+                    if (!query.matches(item)) continue;
+                    if (item.operation_state == orion::DownloadOperationState::downloading) {
+                        active[item.id] = {item.current_size, item.total_size};
+                        changed = true;
+                    } else if (active.erase(item.id)) {
+                        changed = true;
+                        if (item.operation_state == orion::DownloadOperationState::finished)
+                            downloads_button_content_set_show_finished_marker(self, true);
+                        else if (item.operation_state == orion::DownloadOperationState::failed)
+                            downloads_button_content_set_show_failed_marker(self, true);
                     }
                 }
-                downloads_button_content_active_downloads_notify(self);
-
-                self->cpp_data.downloads_observer = global_core_api->downloads_change().add_observer(
-                [self_weak, profile_id](const orion::DownloadsChange& change) {
-                    auto self_strong = self_weak.lock();
-                    if(self_strong)
-                    {
-                        DownloadsButtonContent* self = APP_DOWNLOADS_BUTTON_CONTENT(self_strong.get());
-                        bool should_notify = false;
-                        for(auto& created : change.created)
-                        {
-                            if(created.profile_id == profile_id)
-                            {
-                                if(created.operation_state == orion::DownloadOperationState::downloading)
-                                {
-                                    self->cpp_data.active_downloads.insert_or_assign(created.id, std::pair{created.current_size, created.total_size});
-                                    should_notify = true;
-                                }
-                            }
-                        }
-                        for(auto& updated : change.updated)
-                        {
-                            if(updated.profile_id == profile_id)
-                            {
-                                if(updated.operation_state == orion::DownloadOperationState::downloading)
-                                {
-                                    self->cpp_data.active_downloads.insert_or_assign(updated.id, std::pair{updated.current_size, updated.total_size});
-                                    should_notify = true;
-                                }
-                                else if(self->cpp_data.active_downloads.erase(updated.id))
-                                {
-                                    should_notify = true;
-                                    if(updated.operation_state == orion::DownloadOperationState::finished)
-                                    {
-                                        downloads_button_content_set_show_finished_marker(self, true);
-                                    }
-                                    else if(updated.operation_state == orion::DownloadOperationState::failed)
-                                    {
-                                        downloads_button_content_set_show_failed_marker(self, true);
-                                    }
-                                }
-                            }
-                        }
-                        for(auto& deleted : change.deleted)
-                        {
-                            if(self->cpp_data.active_downloads.erase(deleted))
-                            {
-                                should_notify = true;
-                            }
-                        }
-                        if(should_notify)
-                        {
-                            downloads_button_content_active_downloads_notify(self);
-                        }
-                    }
-                });
             }
+            for (const auto id : change.deleted)
+                changed |= active.erase(id) != 0;
+            if (changed)
+                downloads_button_content_active_downloads_notify(self);
         });
     });
 }

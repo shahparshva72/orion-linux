@@ -12,7 +12,6 @@
 #include <common/src/log.h>
 #include <core/settings.h>
 #include <common/src/string_util.h>
-#include <core/downloader.h>
 #include <common/src/time_util.h>
 #include <common/src/uuid.h>
 #include <common/src/ptr_util.h>
@@ -27,6 +26,7 @@
 #include "util/text_util.h"
 #include "util/compatibility_mode.h"
 #include "util/profile_manager.h"
+#include "util/downloads_util.h"
 
 #include "window/main_window/main_window.h"
 #include "window/main_window/js_sidebar/js_sidebar.h"
@@ -87,6 +87,12 @@ namespace orion::gtk::main_window {
 static void
 close_tab_tracking_recent_internal(TabId tab_id, ProfileId profile_id, WindowId window_id, TabType type, std::function<void(Error)> done_cb = nullptr)
 {
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+    // Queue the current navigation before reading the tab for Undo Close Tab.
+    // A preview image can still be pending after Back or Forward.
+    if (auto* content = orion_app_get_shared_tab(ORION_APP(g_application_get_default()), tab_id))
+        orion_webview_tab_content_save_navigation(content);
+#endif
     global_core_api->get_tabs({tab_id}, [profile_id,tab_id,window_id,type,done_cb](GetTabsReply reply){
         VERIFY_LOG_OR_DONE_CB(reply.err, done_cb);
         if (reply.tabs.empty()) {
@@ -119,8 +125,8 @@ close_tab_tracking_recent_internal(TabId tab_id, ProfileId profile_id, WindowId 
                 global_core_api->delete_tabs(tab_ids_to_delete, [profile_id,tab,done_cb](Error err){
                     VERIFY_LOG_OR_DONE_CB(err, done_cb);
 
-                    // do not store Start Page tabs
-                    if (tab.uri.empty() || tab.uri == "orion://newtab/") {
+                    // The profile-wide Recently Closed list survives the private session.
+                    if (tab.is_private || tab.uri.empty() || tab.uri == "orion://newtab/") {
                         if (done_cb) done_cb(Error::ok());
                         return;
                     }
@@ -306,8 +312,18 @@ open_window_in_separate_window_internal(WindowId window_id, std::function<void(M
             });
         }
 
+        if (window.is_private) {
+            const auto owners = global_core_api->get_ui_windows_by_window_id(window_id);
+            if (!owners.empty()) {
+                auto* existing = MAIN_WINDOW(owners.front().value);
+                gtk_window_present(GTK_WINDOW(existing));
+                if (cb) cb(existing);
+                return;
+            }
+        }
+        const auto mode = window.is_private ? PrivateMode::yes : PrivateMode::no;
         main_window_new_from_backend(
-            g_application_get_default(), window.profile_id, window_id, orion::PrivateMode::no, // never private
+            g_application_get_default(), window.profile_id, window_id, mode,
             [cb=std::move(cb)](MainWindow* new_win){
                 gtk_window_present(GTK_WINDOW(new_win));
                 if (cb) {
@@ -391,28 +407,8 @@ switch_to_tab_internal(MainWindow* win, TabId tab_id)
 static void
 open_uri_in_new_window_internal(const std::string& uri, MainWindow* win)
 {
-    orion::ProfileId profile_id = main_window_get_current_profile_id(win);
-
-    // This should create new non-private window even if the current window is private
-    orion::CreateWindowQuery query{};
-    query.icon_name = "window-flat-symbolic";
-    query.profile_id = profile_id;
-    query.is_tab_group = true; // this is never a saved window
-
-    global_core_api->create_window(query, [uri,profile_id](orion::CreateWindowReply reply){
-        VERIFY_LOG(reply.err);
-        orion::WindowId window_id = reply.id;
-        orion::CreateTabQuery query{
-            .window_id = window_id,
-            .uri = uri,
-        };
-        global_core_api->create_tab(query, [profile_id,window_id](orion::CreateTabReply reply){
-            VERIFY_LOG(reply.err);
-            MainWindow* new_win = main_window_new(
-                g_application_get_default(), profile_id, window_id, orion::PrivateMode::no);
-            gtk_window_present(GTK_WINDOW(new_win));
-        });
-    });
+    profile::open_new_window_with_uri(main_window_get_current_profile_id(win),
+        profile::FocusMode::no, main_window_get_private_mode(win), uri);
 }
 
 //negative native_x, native_y imply we should check for current mouse pos
@@ -991,7 +987,7 @@ new_window(GSimpleAction* self, GVariant* parameter, gpointer user_data)
 {
     MainWindow* win = MAIN_WINDOW(user_data);
     ProfileId profile_id = main_window_get_current_profile_id(win);
-    orion::profile::open_new_window(profile_id, profile::FocusMode::no, orion::PrivateMode::no);
+    orion::profile::open_new_window(profile_id, profile::FocusMode::no, main_window_get_private_mode(win));
 }
 
 void
@@ -999,7 +995,7 @@ new_focus_window(GSimpleAction* self, GVariant* parameter, gpointer user_data)
 {
     MainWindow* win = MAIN_WINDOW(user_data);
     ProfileId profile_id = main_window_get_current_profile_id(win);
-    orion::profile::open_new_window(profile_id, profile::FocusMode::yes, orion::PrivateMode::no);
+    orion::profile::open_new_window(profile_id, profile::FocusMode::yes, main_window_get_private_mode(win));
 }
 
 void
@@ -2226,7 +2222,11 @@ open_download(GSimpleAction* self, GVariant* parameter, gpointer user_data)
 {
     MainWindow* win = MAIN_WINDOW(user_data);
     orion::DownloadId download_id(g_variant_get_int64(parameter));
-    global_core_api->get_downloads({download_id}, [](orion::GetDownloadsReply reply){
+    orion::GetDownloadIdsQuery query{
+        .profile_id = main_window_get_current_profile_id(win),
+        .is_private = main_window_get_private_mode(win) == orion::PrivateMode::yes,
+    };
+    global_core_api->get_downloads({download_id}, [query](orion::GetDownloadsReply reply){
         VERIFY_LOG(reply.err);
         if(!reply.downloads.size())
         {
@@ -2235,6 +2235,7 @@ open_download(GSimpleAction* self, GVariant* parameter, gpointer user_data)
         else
         {
             auto& download = reply.downloads.at(0);
+            if (!query.matches(download)) return;
             if(download.operation_state == orion::DownloadOperationState::finished)
             {
                 std::filesystem::path path = std::filesystem::path(download.path)/download.name;
@@ -2306,109 +2307,33 @@ remove_download_item(GSimpleAction* self, GVariant* parameter, gpointer user_dat
     orion::DownloadId id(g_variant_get_int64(parameter));
     orion::DeleteDownloadsQuery query{
         .ids = {id},
+        .profile_id = main_window_get_current_profile_id(win),
+        .is_private = main_window_get_private_mode(win) == orion::PrivateMode::yes,
     };
     global_core_api->delete_downloads(query, [](orion::DeleteDownloadsReply reply){ VERIFY_LOG(reply.err); });
 }
 
 void
-stop_download(GSimpleAction* self, GVariant* parameter, gpointer user_data)
+stop_download(GSimpleAction*, GVariant* parameter, gpointer user_data)
 {
-    MainWindow* win = MAIN_WINDOW(user_data);
-    orion::DownloadId id(g_variant_get_int64(parameter));
-    OrionApp* app = ORION_APP(g_application_get_default());
-    auto download = orion_app_get_downloader_for_id(app, id);
-    if(const std::shared_ptr<orion::Downloader>* downloader = std::get_if<std::shared_ptr<orion::Downloader>>(&download))
-    {
-        (*downloader)->cancel();
-    }
-    else if(const orion::gtk::WeakRefWrapper* download_weak = std::get_if<orion::gtk::WeakRefWrapper>(&download))
-    {
-        auto download_strong = download_weak->lock();
-        if(download_strong)
-        {
 #if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
-            orion::UpdateDownloadQuery query{};
-            query.id = id;
-            query.update_operation_state = true;
-            query.operation_state = orion::DownloadOperationState::cancelling;
-            global_core_api->update_downloads({query}, [](orion::Error err){ VERIFY_LOG(err); });
-            webkit_download_cancel(WEBKIT_DOWNLOAD(download_strong.get()));
+    auto id = orion::DownloadId(g_variant_get_int64(parameter));
+    auto* win = MAIN_WINDOW(user_data);
+    if (orion::is_private_download(id) != (main_window_get_private_mode(win) == orion::PrivateMode::yes)) return;
+    auto* app = ORION_APP(g_application_get_default());
+    if (auto* download = orion_app_get_download(app, id))
+        orion::stop_download(download, main_window_get_current_profile_id(win));
 #endif
-        }
-    }
 }
 
 void
-resume_download(GSimpleAction* self, GVariant* parameter, gpointer user_data)
+resume_download(GSimpleAction*, GVariant* parameter, gpointer user_data)
 {
-    MainWindow* win = MAIN_WINDOW(user_data);
-    //TODO: resume instead of redoing download - complex, somewhat low priority
-    orion::DownloadId id(g_variant_get_int64(parameter));
-
-    global_core_api->get_downloads({id}, [](orion::GetDownloadsReply reply){
-        VERIFY_LOG(reply.err);
-
-        if(!reply.downloads.size())
-        {
-            return;
-        }
-        orion::DownloadDto& download = reply.downloads.at(0);
-
-        std::shared_ptr<orion::Downloader> downloader = global_core_api->create_downloader();
-        downloader->set_uri(download.origin_uri);
-        auto progress_cb = [id = download.id](const orion::Downloader::Progress& progress){
-            orion::UpdateDownloadQuery query{};
-            query.id = id;
-            query.update_total_size = true;
-            query.total_size = std::max(progress.content_length, progress.total_received);
-            query.update_current_size = true;
-            query.current_size = progress.total_received;
-            query.update_operation_state = true;
-            query.operation_state = orion::DownloadOperationState::downloading;
-            orion::log_verbose("downloader progress cb: cr %zu, cl %zu, ep %lf, tr %zu", progress.chunk_received, progress.content_length, progress.estimated_progress, progress.total_received);
-            global_core_api->update_downloads({query}, [](orion::Error err){ VERIFY_LOG(err); });
-        };
-        downloader->set_progress_cb(progress_cb);
-        auto finished_cb = [id = download.id](orion::Error err){
-
-            auto* id_ptr = new orion::DownloadId(id);
-            //deferring destruction of downloader so that it does not happen while inside its callback
-            g_idle_add_full(G_PRIORITY_DEFAULT, [](gpointer user_data){
-                
-                auto* id_ptr = static_cast<orion::DownloadId*>(user_data);
-                OrionApp* app = ORION_APP(g_application_get_default());
-                orion_app_remove_download_for_id(app, *id_ptr);
-                return G_SOURCE_REMOVE;
-
-            }, id_ptr, [](gpointer data){
-
-                delete static_cast<orion::DownloadId*>(data);
-            });
-
-            orion::UpdateDownloadQuery query{};
-            query.id = id;
-            if(err)
-            {
-                query.operation_state = orion::DownloadOperationState::failed;
-                query.update_operation_state = true;
-            }
-            else
-            {
-                query.operation_state = orion::DownloadOperationState::finished;
-                query.update_operation_state = true;
-            }
-            global_core_api->update_downloads({query}, [](orion::Error err){ VERIFY_LOG(err); });
-            VERIFY_LOG(err);
-        };
-        downloader->set_finished_cb(finished_cb);
-
-
-        downloader->set_target_path(std::filesystem::path(download.path) / download.name); //redo this
-        downloader->set_overwrite_existing(true);
-        downloader->start_download();
-        OrionApp* app = ORION_APP(g_application_get_default());
-        orion_app_add_download_with_id(app, downloader, download.id);
-    });
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+    auto id = orion::DownloadId(g_variant_get_int64(parameter));
+    auto& factory = main_window_get_current_webview_factory(MAIN_WINDOW(user_data));
+    orion::restart_download(WEBKIT_NETWORK_SESSION(factory.network_session()), factory.profile_id(), id);
+#endif
 }
 
 // Reader Mode
@@ -2614,8 +2539,10 @@ show_blocked_popups(GSimpleAction* action, GVariant* parameter, gpointer user_da
     orion_webview_tab_content_clear_blocked_popups(content);
     main_window_update_popup_blocked_button(win, 0);
 
+    const auto profile_id = main_window_get_current_profile_id(win);
+    const auto private_mode = main_window_get_private_mode(win);
     for (const auto& url : urls)
-        open_uri_in_new_window_internal(url, win);
+        profile::open_new_window_with_uri(profile_id, profile::FocusMode::no, private_mode, url);
 #endif // defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
 }
 
@@ -3911,17 +3838,9 @@ move_tab_to_new_window_internal(TabId tab_id, ProfileId profile_id, TabType tab_
             }
             const orion::WindowDto& source_window = reply.windows.at(0);
 
-            // The newly created window must be private if the tab is being moved from a private window
-            CreateWindowQuery query{
-                .profile_id = profile_id,
-                .icon_name = "window-flat-symbolic",
-                .is_tab_group = true,
-                .is_private = source_window.is_private,
-            };
-
-            orion::PrivateMode private_mode = source_window.is_private
-                ? orion::PrivateMode::yes
-                : orion::PrivateMode::no;
+            if (source_window.profile_id != profile_id) return;
+            const auto private_mode = source_window.is_private ? PrivateMode::yes : PrivateMode::no;
+            const auto query = profile::new_tab_group_query(profile_id, private_mode);
 
             global_core_api->create_window(query, [tab_id,profile_id,tab_type,private_mode](CreateWindowReply reply){
 
@@ -3937,10 +3856,7 @@ move_tab_to_new_window_internal(TabId tab_id, ProfileId profile_id, TabType tab_
                 query.is_nested_tabs_operation = tab_type == TabType::tree;
                 global_core_api->move_tab(query, [new_window_id,profile_id,private_mode](Error err){
                     VERIFY_LOG(err);
-
-                    MainWindow* win = main_window_new(
-                        g_application_get_default(), profile_id, new_window_id, private_mode);
-                    gtk_window_present(GTK_WINDOW(win));
+                    profile::open_window(profile_id, new_window_id, private_mode);
                 });
             });
         });
@@ -3998,19 +3914,18 @@ move_tab_to_new_in_place_window_internal(
                 return;
             }
             const orion::WindowDto& source_window = reply.windows.at(0);
+            if (source_window.profile_id != profile_id || source_window.is_private) return;
 
             profile::find_unique_window_name(
                 profile_id,
                 orion::PrivateMode::no,
-                [profile_id,tab_id,win_weak,tab_type,source_window](std::string unique_name){
+                [profile_id,tab_id,win_weak,tab_type](std::string unique_name){
 
-                // The newly created window must be private if the tab is being moved from a private window
                 CreateWindowQuery query{
                     .profile_id = profile_id,
                     .name = unique_name,
                     .icon_name = "window-flat-symbolic",
                     .is_tab_group = false, // saved tab group
-                    .is_private = source_window.is_private,
                 };
 
                 global_core_api->create_window(query, [tab_id,profile_id,win_weak,tab_type](CreateWindowReply reply){
@@ -4102,12 +4017,9 @@ move_tab_to_profile_internal(TabId tab_id, ProfileId target_profile_id, TabType 
             }
             const orion::ProfileDto& target_profile = reply.profiles.at(0);
             
-            global_core_api->get_window_ids({.profile_id=target_profile_id},
+            global_core_api->get_window_ids({.profile_id=target_profile_id, .include_private_windows=false},
                 [tab_id,target_profile,type](GetWindowIdsReply reply){
                     VERIFY_LOG(reply.err);
-
-                    // The tab should always be moved to a normal non-private window even if its source window
-                    // is private
 
                     if (reply.ids.empty()) {
                         // No windows in the target profile yet
@@ -6192,6 +6104,8 @@ duplicate_window(GSimpleAction* self, GVariant* parameter, gpointer user_data)
         }
 
         const auto& window = reply.windows.front();
+        auto source = win_weak.lock();
+        if (!source || window.profile_id != main_window_get_current_profile_id(MAIN_WINDOW(source.get()))) return;
 
         // By default, the duplicated window name should be empty (it is an Unsaved Tab Group)
         std::string name = "";

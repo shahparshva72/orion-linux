@@ -37,7 +37,7 @@ template $DownloadsItemWidget: Box {
         visible: bind $get_progress_bar_visible(template.item as <$DownloadsItem>.operation-state) as <bool>;
         sensitive: bind $get_progress_bar_sensitive(template.item as <$DownloadsItem>.operation-state) as <bool>;
         fraction: bind $get_progress_bar_fraction(template.item as <$DownloadsItem>.total-size, template.item as <$DownloadsItem>.current-size,
-          template.item as <$DownloadsItem>.operation-state, progress_bar) as <double>;
+          template.item as <$DownloadsItem>.operation-state) as <double>;
       }
 
       Label file_size_label{
@@ -49,6 +49,7 @@ template $DownloadsItemWidget: Box {
     }
 
     Button show_in_files_button {
+      visible: bind $is_finished(template.item as <$DownloadsItem>.operation-state) as <bool>;
       halign: end;
       hexpand: true;
       margin-end: 16;

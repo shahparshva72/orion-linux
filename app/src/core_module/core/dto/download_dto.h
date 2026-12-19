@@ -13,6 +13,9 @@ namespace orion {
 
 DECLARE_STRONG_TYPEDEF(DownloadId, int64_t);
 
+// Private transfers have process-local IDs, disjoint from SQLite's persistent row IDs.
+inline bool is_private_download(DownloadId id) { return id.value < 0; }
+
 enum class DownloadOperationState {
     downloading,
     finished,
@@ -22,7 +25,6 @@ enum class DownloadOperationState {
     cancelling,
 };
 
-// Represents a saved window snapshot or a tab group, not UI window
 struct DownloadDto {
     DTO_MEMBER(id, DownloadId, DownloadId(0));
     DTO_MEMBER(profile_id, ProfileId, ProfileId(0));
@@ -34,10 +36,20 @@ struct DownloadDto {
     DTO_MEMBER(total_size, int64_t);
     DTO_MEMBER(current_size, int64_t);
     DTO_MEMBER(origin_uri, std::string);
+    DTO_MEMBER(is_get, bool);
+    // Empty for unfinished downloads and legacy rows without a known file.
+    DTO_MEMBER(file_identity, std::string);
+
+    bool can_restart() const;
 };
 
 struct GetDownloadIdsQuery {
     DTO_MEMBER(profile_id, ProfileId);
+    DTO_MEMBER(is_private, bool);
+
+    bool matches(const DownloadDto& row) const {
+        return row.profile_id == profile_id && is_private_download(row.id) == is_private;
+    }
 };
 
 struct GetDownloadIdsReply {
@@ -67,6 +79,7 @@ struct DownloadsChange {
 
 struct CreateDownloadQuery {
     DTO_MEMBER(profile_id, ProfileId, ProfileId(0));
+    DTO_MEMBER(is_private, bool);
     DTO_MEMBER(name, std::string);
     DTO_MEMBER(icon_string, std::string);
     DTO_MEMBER(path, std::string);
@@ -75,6 +88,7 @@ struct CreateDownloadQuery {
     DTO_MEMBER(total_size, int64_t);
     DTO_MEMBER(current_size, int64_t);
     DTO_MEMBER(origin_uri, std::string);
+    DTO_MEMBER(is_get, bool);
 };
 
 struct CreateDownloadReply {
@@ -104,6 +118,7 @@ struct UpdateDownloadQuery {
     DTO_MEMBER(current_size, int64_t);
     DTO_MEMBER(update_origin_uri, bool);
     DTO_MEMBER(origin_uri, std::string);
+    DTO_MEMBER(file_identity, std::optional<std::string>);
 };
 
 struct DeleteDownloadsQuery {
@@ -111,8 +126,13 @@ struct DeleteDownloadsQuery {
     // If set, then delete only downloads belonging to this profile. If set and ids vector is empty,
     // then delete all downloads belonging to this profile.
     DTO_MEMBER(profile_id, ProfileId);
+    DTO_MEMBER(is_private, bool);
     // If set, then delete only downloads older than this timestamp. Ignored if not set.
     DTO_MEMBER(older_than_timestamp, std::optional<UnixTimeUtc64>);
+    // Only exit cleanup and removing a just-completed transfer can delete active rows.
+    DTO_MEMBER(include_active, bool, false);
+    // Guard against an ID being reused while moving a file to the Trash.
+    DTO_MEMBER(file_identity, std::optional<std::string>);
 };
 
 struct DeleteDownloadsReply {

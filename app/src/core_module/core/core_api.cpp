@@ -13,6 +13,7 @@
 #include <core/downloader.h>
 #include <common/src/zip_test.h>
 #include <common/src/string_util.h>
+#include <common/src/time_util.h>
 #include <common/src/dispatch_test.h>
 #include <common/src/uuid.h>
 #include <core/profiles_db/history_cleanup_service.h>
@@ -181,6 +182,9 @@ CoreApi::init(const std::string& profiles_db_path)
     VERIFY(ensure_parent_directories(path));
     VERIFY(m_profiles_db->open(path.string()));
     VERIFY(m_profiles_db->migrate());
+    // Always discard private content from a previous browser process, including
+    // older profiles and unclean exits, before any profile can load its tabs.
+    VERIFY(m_profiles_db->reset_private_windows(ProfileId(0)));
     VERIFY(init_filter_lists());
     VERIFY(m_profiles_db->reset_downloads_state());
 
@@ -1629,6 +1633,22 @@ CoreApi::delete_windows(const std::vector<WindowId>& ids, Cb<Error> cb)
 }
 
 void
+CoreApi::reset_private_windows(ProfileId profile_id, Cb<Error> cb)
+{
+    auto change = std::make_shared<TabsChange>();
+    dispatch(on_disk_thread(), [guard=shared_from_this(),this,profile_id,change] {
+        RAISE_CHECK(profile_id.value);
+        return m_profiles_db->reset_private_windows(profile_id, change.get());
+    }).then_or_error([guard=shared_from_this(),this,cb=std::move(cb),change](Error err) {
+        // Release the application's references to the closed WebKit views even
+        // when a different profile keeps the process running.
+        if (!err && !change->deleted.empty())
+            m_tabs_change->notify(std::move(*change));
+        cb(std::move(err));
+    });
+}
+
+void
 CoreApi::close_window(WindowId window_id, Cb<Error> cb)
 {
     auto change = std::make_shared<WindowsChange>();
@@ -2065,6 +2085,36 @@ void
 CoreApi::update_tab(UpdateTabQuery query, Cb<Error> cb)
 {
     update_tabs({query}, std::move(cb));
+}
+
+void
+CoreApi::save_tab_navigation(UpdateTabQuery query, std::vector<TabBackForwardListEntryDto> entries, Cb<Error> cb)
+{
+    // A subsequent close, undo or shutdown must see the same navigation in
+    // WebKit's session blob and Orion's custom back/forward entries.
+    auto tabs = std::make_shared<TabsChange>();
+    auto history = std::make_shared<TabBackForwardListEntriesChange>();
+    dispatch(on_disk_thread(), [guard=shared_from_this(),this,tabs,history,
+                                query=std::move(query),entries=std::move(entries)] {
+        DbTx tx;
+        VERIFY(m_profiles_db->begin(&tx));
+        VERIFY(m_profiles_db->update_tab(query, TxMode::no_tx, tabs.get(), nullptr));
+        VERIFY(m_profiles_db->delete_tab_back_forward_list_entries({.tab_id = query.id}, history.get()));
+        for (const auto& entry : entries) {
+            VERIFY(m_profiles_db->create_tab_back_forward_list_entry(
+                {.tab_id = query.id, .webkit_index = entry.webkit_index, .uri = entry.uri}, nullptr, history.get()));
+        }
+        return tx.commit();
+    }).then_or_error([guard=shared_from_this(),this,tabs,history,cb=std::move(cb)](Error err) {
+        if (err) {
+            cb(std::move(err));
+            return;
+        }
+        cb(Error::ok());
+        m_tabs_change->notify(std::move(*tabs));
+        if (!history->created.empty() || !history->deleted.empty())
+            m_tab_back_forward_list_entries_change->notify(std::move(*history));
+    });
 }
 
 void
@@ -3687,6 +3737,39 @@ CoreApi::create_download(CreateDownloadQuery query, Cb<CreateDownloadReply> cb)
 }
 
 void
+CoreApi::begin_download_restart(ProfileId profile_id, DownloadId id, Cb<GetDownloadsReply> cb)
+{
+    // Serialize with Clear, automatic cleanup and other Restart requests before
+    // starting the network request. SQLite can reuse IDs after deleting a row.
+    auto change = std::make_shared<DownloadsChange>();
+    dispatch(on_disk_thread(), [guard=shared_from_this(),this,profile_id,id,change] {
+        std::vector<DownloadDto> rows;
+        VERIFY(m_profiles_db->get_downloads({id}, &rows));
+        // A stale or repeated action is a successful no-op. Only a claimed
+        // row appears in the reply and starts a WebKit transfer.
+        if (rows.empty() || rows.front().profile_id != profile_id || !rows.front().can_restart())
+            return Error::ok();
+
+        UpdateDownloadQuery query{};
+        query.id = id;
+        query.update_operation_state = true;
+        query.operation_state = DownloadOperationState::downloading;
+        query.update_timestamp = true;
+        query.timestamp = tm::unix_time_utc64_now();
+        query.update_current_size = true;
+        query.current_size = 0;
+        query.update_total_size = true;
+        query.total_size = 0;
+        VERIFY(m_profiles_db->update_download(query, change.get()));
+        SUCCEED();
+    }).then_or_error([guard=shared_from_this(),this,cb=std::move(cb),change](Error err) {
+        cb({.downloads = change->updated, .err = err});
+        if (!change->updated.empty())
+            m_downloads_change->notify(std::move(*change));
+    });
+}
+
+void
 CoreApi::update_downloads(const std::vector<UpdateDownloadQuery>& queries, Cb<Error> cb)
 {
     if (queries.empty()) {
@@ -3724,6 +3807,10 @@ CoreApi::update_downloads(const std::vector<UpdateDownloadQuery>& queries, Cb<Er
         }
 
         for (const auto& query : queries) {
+            // The transfer may acknowledge cancellation after its private
+            // session has already discarded its in-memory records.
+            if (is_private_download(query.id) && !download_to_profile_map.contains(query.id))
+                continue;
             if (query.update_operation_state && query.operation_state == DownloadOperationState::finished) {
                 auto profile_iter = download_to_profile_map.find(query.id);
                 if (profile_iter != download_to_profile_map.end()) {
@@ -3735,6 +3822,8 @@ CoreApi::update_downloads(const std::vector<UpdateDownloadQuery>& queries, Cb<Er
                             // Delete the download instead of updating it after successful download
                             DeleteDownloadsQuery delete_query{
                                 .ids = {query.id},
+                                .is_private = is_private_download(query.id),
+                                .include_active = true,
                             };
                             VERIFY(m_profiles_db->delete_downloads(delete_query, TxMode::use_tx, change.get()));
                             continue;

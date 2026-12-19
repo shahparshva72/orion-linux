@@ -1,4 +1,5 @@
 #include <core/profiles_db/profiles_db.h>
+#include <core/profiles_db/private_tab.h>
 
 #include <cmath>
 
@@ -18,14 +19,16 @@ ProfilesDb::apply_window_tab_checkpoint(const WindowTabCheckpoint& batch,
     // Gather occupied keys for collision-free temporary assignments. Final
     // window keys are unique per world; tab keys are unique per window.
     std::map<WindowId, double> old_windows;
+    std::set<WindowId> private_windows;
     std::map<TabId, WindowId> old_tabs;
     std::set<double> occupied;
     {
         DbStmt stmt;
-        VERIFY(m_db->query("SELECT id, seq_num FROM windows WHERE profile_id = ?;",
+        VERIFY(m_db->query("SELECT id, seq_num, is_private FROM windows WHERE profile_id = ?;",
             {batch.profile_id.value}, &stmt));
         while(stmt.next()) {
             old_windows.emplace(WindowId(stmt.integer(0)), stmt.real(1));
+            if (stmt.integer(2)) private_windows.insert(WindowId(stmt.integer(0)));
             occupied.insert(stmt.real(1));
         }
         VERIFY(stmt.error());
@@ -51,6 +54,8 @@ ProfilesDb::apply_window_tab_checkpoint(const WindowTabCheckpoint& batch,
     std::set<TabId> changed_tabs, created_tabs, removed_tabs;
     for(const auto& write : batch.windows) {
         const auto& w = write.record;
+        if (write.create && w.is_private) private_windows.insert(w.id);
+        if (write.properties) RAISE_CHECK(w.is_private == private_windows.contains(w.id));
         RAISE_CHECK(w.id.value && w.profile_id == batch.profile_id && w.id != shared_window);
         RAISE_CHECK(changed_windows.insert(w.id).second);
         RAISE_CHECK(write.create != old_windows.contains(w.id));
@@ -70,6 +75,7 @@ ProfilesDb::apply_window_tab_checkpoint(const WindowTabCheckpoint& batch,
         RAISE_CHECK(write.create != old_tabs.contains(t.id));
         if(!write.create) {
             RAISE_CHECK(old_tabs.at(t.id) != shared_window);
+            RAISE_CHECK(private_windows.contains(old_tabs.at(t.id)) == private_windows.contains(t.window_id));
             RAISE_CHECK(write.order || old_tabs.at(t.id) == t.window_id);
         }
         RAISE_CHECK((old_windows.contains(t.window_id) || created_windows.contains(t.window_id))
@@ -147,7 +153,10 @@ ProfilesDb::apply_window_tab_checkpoint(const WindowTabCheckpoint& batch,
         }
     }
     for(const auto& write : batch.tabs) {
-        const auto& t = write.record;
+        auto t = write.record;
+        if ((write.create || write.properties) && private_windows.contains(t.window_id)) {
+            VERIFY(store_private_tab_content(*m_db, t.id, t));
+        }
         changed_windows.insert(t.window_id);
         if(auto old = old_tabs.find(t.id); old != old_tabs.end()) changed_windows.insert(old->second);
         if(write.create) {

@@ -7,6 +7,17 @@ namespace orion {
 // Tab back-forward list entries
 //-------------------------------------------------------------------------
 
+static Error
+history_table(Db& db, TabId tab_id, const char** table)
+{
+    bool is_private = false;
+    VERIFY(db.query_bool(R"(
+        SELECT w.is_private FROM tabs t JOIN windows w ON w.id = t.window_id WHERE t.id = ?;
+    )", {tab_id.value}, &is_private));
+    *table = is_private ? "temp.private_tab_back_forward_list_entries" : "tab_back_forward_list_entries";
+    SUCCEED();
+}
+
 Error
 ProfilesDb::get_tab_back_forward_list_entries(TabId tab_id, std::vector<TabBackForwardListEntryDto>* entries)
 {
@@ -14,12 +25,14 @@ ProfilesDb::get_tab_back_forward_list_entries(TabId tab_id, std::vector<TabBackF
         RAISE(ErrorCode::argument, "tab_id is not set");
     }
 
-    std::string sql = R"(
+    const char* table;
+    VERIFY(history_table(*m_db, tab_id, &table));
+    std::string sql = std::format(R"(
         SELECT id, tab_id, webkit_index, uri
-        FROM tab_back_forward_list_entries
+        FROM {}
         WHERE tab_id = ?1
         ORDER BY webkit_index;
-    )";
+    )", table);
 
     DbStmt stmt;
     VERIFY(m_db->query(sql, {tab_id.value}, &stmt));
@@ -46,13 +59,15 @@ ProfilesDb::create_tab_back_forward_list_entry(
         RAISE(ErrorCode::argument, "tab_id is not set");
     }
 
+    const char* table;
+    VERIFY(history_table(*m_db, query.tab_id, &table));
     {
         // Check if an entry with the same tab_id and webkit_index already exists
-        std::string sql = R"(
+        std::string sql = std::format(R"(
             SELECT COUNT(*) as count
-            FROM tab_back_forward_list_entries
+            FROM {}
             WHERE tab_id = ?1 AND webkit_index = ?2;
-        )";
+        )", table);
 
         int64_t count = 0;
         VERIFY(m_db->query_integer(sql, {
@@ -68,11 +83,11 @@ ProfilesDb::create_tab_back_forward_list_entry(
     }
 
     std::string sql = std::format(R"(
-        INSERT INTO tab_back_forward_list_entries (
+        INSERT INTO {} (
             tab_id, webkit_index, uri
         ) VALUES ({})
         RETURNING id;
-    )", Db::make_placeholders(3));
+    )", table, Db::make_placeholders(3));
 
     DbStmt stmt;
     VERIFY(m_db->query(sql, {
@@ -108,11 +123,13 @@ ProfilesDb::delete_tab_back_forward_list_entries(
         RAISE(ErrorCode::argument, "tab_id is not set");
     }
 
-    std::string sql = R"(
-        DELETE FROM tab_back_forward_list_entries
+    const char* table;
+    VERIFY(history_table(*m_db, query.tab_id, &table));
+    std::string sql = std::format(R"(
+        DELETE FROM {}
         WHERE tab_id = ?1 AND webkit_index >= ?2
         RETURNING id, tab_id, webkit_index, uri;
-    )";
+    )", table);
 
     std::vector<DbVariant> args = {
         query.tab_id.value,

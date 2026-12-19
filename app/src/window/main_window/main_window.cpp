@@ -634,16 +634,27 @@ main_window_get_current_tab_id(MainWindow* win)
     return orion_webview_tab_container_get_id(container);
 }
 
-static void
-try_unsuspend_window(orion::WindowId window_id)
+void
+main_window_switch_to_window_id_in_place(MainWindow* win, orion::WindowId window_id)
 {
-    global_core_api->get_windows({window_id}, [window_id](orion::GetWindowsReply reply){
+    orion::gtk::WeakRefWrapper weak(win);
+    global_core_api->get_windows({window_id}, [weak,window_id](orion::GetWindowsReply reply){
         VERIFY_LOG(reply.err);
-        if (reply.windows.empty()) {
-            orion::log_error("try_unsuspend_window: window not found");
+        auto ref = weak.lock();
+        if (!ref || reply.windows.empty()) return;
+        MainWindow* win = MAIN_WINDOW(ref.get());
+        const auto& window = reply.windows.front();
+        if (window.profile_id != main_window_get_current_profile_id(win)) return;
+
+        // A main window's WebKit session is fixed at construction. Private
+        // groups also have a single owner whose lifetime ends the session.
+        if (window.is_private || main_window_get_private_mode(win) == orion::PrivateMode::yes) {
+            g_action_group_activate_action(G_ACTION_GROUP(win), "open-window-in-separate-window-or-switch-to-existing",
+                                           g_variant_new_int64(window_id.value));
             return;
         }
-        const orion::WindowDto& window = reply.windows.at(0);
+
+        g_object_set(G_OBJECT(win), "window-id", window_id.value, NULL);
         if (window.is_suspended) {
             orion::UpdateWindowQuery query{};
             query.id = window_id;
@@ -654,26 +665,6 @@ try_unsuspend_window(orion::WindowId window_id)
             });
         }
     });
-}
-
-void
-main_window_switch_to_window_id_in_place(MainWindow* win, orion::WindowId window_id)
-{
-    g_object_set(G_OBJECT(win), "window-id", window_id.value, NULL);
-
-    // update selected window id in backend if main window is active
-    if (win->is_active) {
-        orion::SetSelectedWindowIdQuery query{
-            .profile_id = main_window_get_current_profile_id(win),
-            .window_id = window_id,
-        };
-        global_core_api->set_selected_window_id(query, [](orion::Error err){
-            VERIFY_LOG(err);
-        });
-    }
-
-    // mark the window as not suspended if needed
-    try_unsuspend_window(window_id);
 }
 
 void

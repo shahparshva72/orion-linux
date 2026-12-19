@@ -89,14 +89,10 @@ void orion_app_add_shared_pinned_tab(OrionApp* app, OrionWebviewTabContent* cont
 void orion_app_update_theme(OrionApp* app, orion::ProfileId profile_id);
 
 
-std::variant<std::monostate, std::shared_ptr<orion::Downloader>, orion::gtk::WeakRefWrapper> orion_app_get_downloader_for_id(
-    OrionApp* app, orion::DownloadId id);
-
-void orion_app_add_download_with_id(
-    OrionApp* app, std::variant<std::monostate, std::shared_ptr<orion::Downloader>,
-    orion::gtk::WeakRefWrapper> download, orion::DownloadId id);
-
-bool orion_app_remove_download_for_id(OrionApp* app, orion::DownloadId id);
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+WebKitDownload* orion_app_get_download(OrionApp* app, orion::DownloadId id);
+void orion_app_set_download(OrionApp* app, orion::DownloadId id, WebKitDownload* download);
+#endif
 
 void orion_app_schedule_download_for_opening(OrionApp* app, orion::DownloadId id);
 

@@ -40,6 +40,7 @@ cleanup_downloads(
                 if (trigger == CleanupDownloadsTrigger::on_quit || trigger == CleanupDownloadsTrigger::on_startup) {
                     orion::DeleteDownloadsQuery query{
                         .profile_id = profile_id,
+                        .include_active = true,
                     };
                     global_core_api->delete_downloads(query,
                     [profile_id,trigger,done_cb=std::move(done_cb)](orion::DeleteDownloadsReply reply){

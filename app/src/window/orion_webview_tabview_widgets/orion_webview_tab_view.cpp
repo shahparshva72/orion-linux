@@ -14,6 +14,7 @@
 #include "app.h"
 
 #include "util/ref_util.h"
+#include "util/profile_manager.h"
 #include "util/menu_util.h"
 #include "util/tab_context_menu.h"
 #include "util/action_util.h"
@@ -34,6 +35,7 @@ namespace {
         std::vector<UNIQUE_PTR(GBinding, g_binding_unbind)> page_property_bindings;
         std::string title;
         orion::Uri uri;
+        std::optional<orion::Uri> pending_current_uri;
         orion::gtk::WeakRefWrapper prev_selected_page_child_weak = orion::gtk::WeakRefWrapper(NULL);
         orion::TabId id_to_select = orion::TabId(0);
     };
@@ -959,23 +961,19 @@ on_tab_view_page_reordered_after_create_window(AdwTabView* self, AdwTabPage* pag
     MainWindow* this_win = MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(self)));
     orion::ProfileId profile_id = main_window_get_current_profile_id(this_win);
 
-    // The newly created window should never be private in this case
-    orion::CreateWindowQuery query{
-        .profile_id = profile_id,
-        .icon_name = "window-flat-symbolic",
-        .is_tab_group = true,
-    };
+    const auto private_mode = main_window_get_private_mode(this_win);
+    const auto query = orion::profile::new_tab_group_query(profile_id, private_mode);
 
     auto view_ref = std::make_shared<orion::gtk::WeakRefWrapper>(self);
     auto page_ref = std::make_shared<orion::gtk::WeakRefWrapper>(page);
-    global_core_api->create_window(query,[view_ref, page_ref, profile_id](orion::CreateWindowReply reply){
+    global_core_api->create_window(query,[view_ref, page_ref, profile_id, private_mode](orion::CreateWindowReply reply){
         VERIFY_LOG(reply.err);
         AdwTabView* old_view = ADW_TAB_VIEW(view_ref->get());
         AdwTabPage* page = ADW_TAB_PAGE(page_ref->get());
         if(old_view && page)
         {
             MainWindow* new_win = main_window_new(
-                g_application_get_default(), profile_id, reply.id, orion::PrivateMode::no); // never private
+                g_application_get_default(), profile_id, reply.id, private_mode);
 
             OrionWebviewTabView* orion_webview_tab_view = main_window_get_webview_tab_view(new_win);
             gtk_window_present(GTK_WINDOW(new_win));
@@ -1355,10 +1353,12 @@ orion_webview_tab_view_new_tab(OrionWebviewTabView* view)
 void
 orion_webview_tab_view_load_uri(OrionWebviewTabView* view, orion::Uri uri)
 {
-    OrionWebviewTabContent* current_page = orion_webview_tab_view_get_current_tab_content(view);
-    if(current_page!=NULL)
-    {
-        orion_webview_tab_content_load_uri(current_page, uri);
+    if (auto* page = adw_tab_view_get_selected_page(view->tab_view)) {
+        auto* container = ORION_WEBVIEW_TAB_CONTAINER(adw_tab_page_get_child(page));
+        orion_webview_tab_container_load_uri(container, std::move(uri));
+    } else if (!orion_webview_tab_view_is_loaded(view)) {
+        // Window actions are exported before the selected tab has been restored.
+        view->cpp_data.pending_current_uri = std::move(uri);
     }
 }
 
@@ -1714,6 +1714,8 @@ orion_webview_tab_view_init_from_tabs(OrionWebviewTabView* view, const std::vect
     }
     g_signal_handlers_unblock_matched(view->tab_view, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, (gpointer)on_tab_view_page_attached, NULL);
     g_signal_handlers_unblock_matched(view->tab_view, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, (gpointer)sync_selected_page_to_backend, NULL);
+    if (auto uri = std::exchange(view->cpp_data.pending_current_uri, std::nullopt))
+        orion_webview_tab_view_load_uri(view, std::move(*uri));
 }
 
 static void

@@ -9,7 +9,8 @@ namespace {
     struct CppWrapper {
         orion::DownloadId id;
         std::string name;
-        std::string icon_string;
+        std::string file_identity;
+        bool can_restart = false;
         std::filesystem::path file_path;
         orion::DownloadOperationState operation_state;
         std::string uri;
@@ -63,28 +64,18 @@ G_DEFINE_ENUM_TYPE(DownloadOperationState, download_operation_state,
 DownloadsItem*
 downloads_item_new_from_dto(const orion::DownloadDto& dto)
 {
-    GIcon* icon = g_icon_new_for_string(dto.icon_string.c_str(), NULL);
-    defer([icon]{ g_object_unref(icon); });
-    return APP_DOWNLOADS_ITEM(g_object_new(downloads_item_get_type(),
-        "id", dto.id.value,
-        "file-path", dto.path.c_str(),
-        "file-name", dto.name.c_str(),
-        "file-icon", icon,
-        "operation-state", int(dto.operation_state),
-        "timestamp", dto.timestamp.value,
-        "total-size", dto.total_size,
-        "current-size", dto.current_size,
-        "origin-uri", dto.origin_uri.c_str(),
-        NULL 
-    ));
+    auto* item = APP_DOWNLOADS_ITEM(g_object_new(downloads_item_get_type(), nullptr));
+    downloads_item_update_from_dto(item, dto);
+    return item;
 }
 
-gboolean
+gint
 downloads_item_compare(gconstpointer item_a, gconstpointer item_b, gpointer user_data)
 {
-    auto downloads_item_a = static_cast<const DownloadsItem*>(item_a);
-    auto downloads_item_b = static_cast<const DownloadsItem*>(item_b);
-    return downloads_item_a->cpp_data.timestamp.value < downloads_item_b->cpp_data.timestamp.value;
+    const auto& a = static_cast<const DownloadsItem*>(item_a)->cpp_data;
+    const auto& b = static_cast<const DownloadsItem*>(item_b)->cpp_data;
+    if (a.timestamp != b.timestamp) return a.timestamp.value > b.timestamp.value ? -1 : 1;
+    return (a.id.value < b.id.value) - (a.id.value > b.id.value);
 }
 
 orion::DownloadId
@@ -109,6 +100,18 @@ std::string
 downloads_item_get_origin_uri(DownloadsItem* item)
 {
     return APP_DOWNLOADS_ITEM(item)->cpp_data.uri;
+}
+
+const std::string&
+downloads_item_get_file_identity(DownloadsItem* item)
+{
+    return item->cpp_data.file_identity;
+}
+
+bool
+downloads_item_can_restart(DownloadsItem* item)
+{
+    return item->cpp_data.can_restart;
 }
 
 orion::DownloadOperationState
@@ -236,7 +239,10 @@ downloads_item_set_current_size(DownloadsItem* item, int64_t current_size)
     int64_t current_time = g_get_monotonic_time(); //in useconds
     if(current_time != item->cpp_data.prev_current_size_time)
     {
-        item->cpp_data.download_speed = 1000000*((current_size-(item->cpp_data.prev_current_size)))/(current_time-(item->cpp_data.prev_current_size_time));
+        // A restart resets the byte count, so start a fresh speed sample.
+        const auto bytes = current_size - item->cpp_data.prev_current_size;
+        const auto elapsed = current_time - item->cpp_data.prev_current_size_time;
+        item->cpp_data.download_speed = bytes > 0 ? bytes * G_USEC_PER_SEC / elapsed : 0;
         //keeping these current time fields in case we decide to decouple download speed updates from current size updates
         item->cpp_data.prev_current_size = current_size;
         item->cpp_data.prev_current_size_time = current_time;
@@ -247,12 +253,8 @@ downloads_item_set_current_size(DownloadsItem* item, int64_t current_size)
 static void
 downloads_item_set_file_icon(DownloadsItem* item, GIcon* icon)
 {
-    if(item->icon != icon)
-    {
-        g_clear_object(&item->icon);
-        item->icon = g_object_ref(icon);
+    if (g_set_object(&item->icon, icon))
         g_object_notify_by_pspec(G_OBJECT(item), obj_properties[PROP_FILE_ICON]);
-    }
 }
 
 
@@ -260,8 +262,10 @@ downloads_item_set_file_icon(DownloadsItem* item, GIcon* icon)
 void
 downloads_item_update_from_dto(DownloadsItem* item, const orion::DownloadDto& dto)
 {
-    GIcon* icon = g_icon_new_for_string(dto.icon_string.c_str(), NULL);
-    defer([icon]{ g_object_unref(icon); });
+    g_autoptr(GIcon) icon = g_icon_new_for_string(dto.icon_string.c_str(), nullptr);
+    item->cpp_data.file_identity = dto.file_identity;
+    item->cpp_data.can_restart = dto.can_restart();
+    g_object_freeze_notify(G_OBJECT(item));
     downloads_item_set_id(item, dto.id);
     downloads_item_set_downloads_path(item, dto.path.c_str());
     downloads_item_set_name(item, dto.name.c_str());
@@ -271,6 +275,7 @@ downloads_item_update_from_dto(DownloadsItem* item, const orion::DownloadDto& dt
     downloads_item_set_current_size(item, dto.current_size);
     downloads_item_set_total_size(item, dto.total_size);
     downloads_item_set_origin_uri(item, dto.origin_uri.c_str());
+    g_object_thaw_notify(G_OBJECT(item));
 }
 
 
@@ -358,13 +363,6 @@ downloads_item_get_property(GObject* object, guint property_id, GValue* val, GPa
 }
 
 static void
-downloads_item_dispose(GObject* object)
-{
-    //DownloadsItem* item = APP_DOWNLOADS_ITEM(object);
-    G_OBJECT_CLASS(downloads_item_parent_class)->finalize(object);
-}
-
-static void
 downloads_item_finalize(GObject* object)
 {
     DownloadsItem* item = APP_DOWNLOADS_ITEM(object);
@@ -390,7 +388,6 @@ static void
 downloads_item_class_init(DownloadsItemClass* klass)
 {
     GObjectClass* object_class = G_OBJECT_CLASS(klass);
-    object_class->dispose = downloads_item_dispose;
     object_class->finalize = downloads_item_finalize;
     object_class->get_property = downloads_item_get_property;
     object_class->set_property = downloads_item_set_property;

@@ -1,4 +1,5 @@
 #include <core/profiles_db/profiles_db.h>
+#include <common/src/uri.h>
 #include <format>
 #include <chrono>
 
@@ -7,6 +8,25 @@ namespace orion {
 //-------------------------------------------------------------------------
 // Downloads
 //-------------------------------------------------------------------------
+
+static const char*
+download_table(bool is_private)
+{
+    return is_private ? "temp.private_downloads" : "downloads";
+}
+
+bool
+DownloadDto::can_restart() const
+{
+    if (!is_get || (operation_state != DownloadOperationState::failed &&
+                    operation_state != DownloadOperationState::cancelled &&
+                    operation_state != DownloadOperationState::paused))
+        return false;
+
+    const auto uri = Uri::parse_strict(origin_uri.c_str());
+    const auto scheme = uri.known_scheme();
+    return !uri.authority().empty() && (scheme == Uri::Scheme::http || scheme == Uri::Scheme::https);
+}
 
 std::vector<std::string>
 ProfilesDb::get_download_columns() const
@@ -21,7 +41,9 @@ ProfilesDb::get_download_columns() const
         "timestamp",
         "total_size",
         "current_size",
-        "origin_uri"
+        "origin_uri",
+        "is_get",
+        "file_identity"
     };
 }
 
@@ -38,6 +60,8 @@ ProfilesDb::load_download_from_stmt(const DbStmt& stmt, DownloadDto* download) c
     download->total_size = stmt.integer("total_size");
     download->current_size = stmt.integer("current_size");
     download->origin_uri = stmt.text("origin_uri");
+    download->is_get = stmt.integer("is_get") != 0;
+    download->file_identity = stmt.text("file_identity");
 }
 
 Error
@@ -48,11 +72,11 @@ ProfilesDb::get_download_ids(GetDownloadIdsQuery query, std::vector<DownloadId>*
     }
 
     DbStmt stmt;
-    VERIFY(m_db->query(R"(
-        SELECT id FROM downloads
+    VERIFY(m_db->query(std::format(R"(
+        SELECT id FROM {}
         WHERE profile_id = ?1
-        ORDER BY profile_id, timestamp;
-    )", {query.profile_id.value}, &stmt));
+        ORDER BY timestamp;
+    )", download_table(query.is_private)), {query.profile_id.value}, &stmt));
 
     while (stmt.next()) {
         ids->push_back(DownloadId(stmt.integer("id")));
@@ -64,10 +88,13 @@ ProfilesDb::get_download_ids(GetDownloadIdsQuery query, std::vector<DownloadId>*
 Error
 ProfilesDb::get_downloads(const std::vector<DownloadId>& ids, std::vector<DownloadDto>* downloads)
 {
+    if (ids.empty()) {
+        SUCCEED();
+    }
     auto args = to_db_variant_vector(ids);
     std::string sql = std::format(R"(
         SELECT {}
-        FROM downloads
+        FROM (SELECT * FROM downloads UNION ALL SELECT * FROM temp.private_downloads)
         WHERE id IN ({})
         ORDER BY profile_id, timestamp;
     )", Db::join_strings(get_download_columns(), ", "),
@@ -94,10 +121,10 @@ ProfilesDb::create_download(CreateDownloadQuery query, DownloadId* result_id, Do
     }
 
     std::string sql = std::format(R"(
-        INSERT INTO downloads ({})
+        INSERT INTO {} ({})
         VALUES ({})
         RETURNING {};
-    )", Db::join_strings(get_download_columns(), ", "),
+    )", download_table(query.is_private), Db::join_strings(get_download_columns(), ", "),
         Db::make_placeholders(get_download_columns().size()),
         Db::join_strings(get_download_columns(), ", ")
     );
@@ -113,7 +140,11 @@ ProfilesDb::create_download(CreateDownloadQuery query, DownloadId* result_id, Do
         query.total_size,
         query.current_size,
         query.origin_uri,
+        query.is_get,
+        std::string{},
     };
+    if (query.is_private)
+        args.front() = m_next_private_download_id--;
 
     DbStmt stmt;
     VERIFY(m_db->query(sql, args, &stmt));
@@ -171,7 +202,7 @@ ProfilesDb::update_download(UpdateDownloadQuery query, DownloadsChange* download
     }
 
     if (query.update_operation_state) {
-        args.push_back(int64_t(query.operation_state)); // use current tab id for prev_selected_tab_id
+        args.push_back(int64_t(query.operation_state));
         set_columns.push_back("operation_state");
     }
 
@@ -195,6 +226,11 @@ ProfilesDb::update_download(UpdateDownloadQuery query, DownloadsChange* download
         set_columns.push_back("origin_uri");
     }
 
+    if (query.file_identity) {
+        args.push_back(*query.file_identity);
+        set_columns.push_back("file_identity");
+    }
+
     if (set_columns.empty()) {
         SUCCEED(); // nothing to update
     }
@@ -202,10 +238,10 @@ ProfilesDb::update_download(UpdateDownloadQuery query, DownloadsChange* download
     args.push_back(query.id.value);
 
     std::string sql = std::format(R"(
-        UPDATE downloads SET {}
+        UPDATE {} SET {}
         WHERE id = ?
         RETURNING {};
-    )", Db::join_into_set_clause(set_columns),
+    )", download_table(is_private_download(query.id)), Db::join_into_set_clause(set_columns),
         Db::join_strings(get_download_columns(), ", ")
     );
 
@@ -256,11 +292,24 @@ ProfilesDb::delete_downloads(const DeleteDownloadsQuery& query, TxMode tx_mode, 
         args.push_back(query.older_than_timestamp->value);
     }
 
+    if (query.file_identity) {
+        where_clauses.push_back("file_identity = ? AND operation_state = ?");
+        args.push_back(*query.file_identity);
+        args.push_back(int64_t(DownloadOperationState::finished));
+    }
+
+    if (!query.include_active) {
+        // The state may have changed since the UI requested cleanup.
+        where_clauses.push_back("operation_state NOT IN (?, ?)");
+        args.push_back(int64_t(DownloadOperationState::downloading));
+        args.push_back(int64_t(DownloadOperationState::cancelling));
+    }
+
     std::string sql = std::format(R"(
-        DELETE FROM downloads
+        DELETE FROM {}
         WHERE {}
         RETURNING id;
-    )", Db::join_strings(where_clauses, " AND "));
+    )", download_table(query.is_private), Db::join_strings(where_clauses, " AND "));
 
     DbStmt stmt;
     VERIFY(m_db->query(sql, args, &stmt));
@@ -282,12 +331,13 @@ ProfilesDb::delete_downloads(const DeleteDownloadsQuery& query, TxMode tx_mode, 
 Error
 ProfilesDb::reset_downloads_state()
 {
-
+    // A previous process can no longer finish a transfer or acknowledge Stop.
     std::string sql = std::format(R"(
         UPDATE downloads
-        SET operation_state = {}
-        WHERE operation_state = {};
-    )", int64_t(orion::DownloadOperationState::failed), int64_t(orion::DownloadOperationState::downloading));
+        SET operation_state = CASE operation_state WHEN {0} THEN {1} ELSE {2} END
+        WHERE operation_state IN ({0}, {3});
+    )", int64_t(DownloadOperationState::cancelling), int64_t(DownloadOperationState::cancelled),
+        int64_t(DownloadOperationState::failed), int64_t(DownloadOperationState::downloading));
 
     VERIFY(m_db->exec(sql));
 

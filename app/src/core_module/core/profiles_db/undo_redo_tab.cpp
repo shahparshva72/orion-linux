@@ -4,6 +4,12 @@
 
 namespace orion {
 
+static const char*
+undo_tab_table(bool is_private)
+{
+    return is_private ? "temp.private_undo_redo_tabs" : "undo_redo_tabs";
+}
+
 std::vector<std::string>
 ProfilesDb::get_undo_redo_tab_columns() const
 {
@@ -49,11 +55,13 @@ ProfilesDb::create_undo_redo_tab(CreateUndoRedoTabQuery query, UndoRedoTabId* id
         RAISE(ErrorCode::argument, "undo_redo_step_id is not set");
     }
     
+    const bool is_private = query.undo_redo_step_id.value < 0;
+
     std::string sql = std::format(R"(
-        INSERT INTO undo_redo_tabs ({})
+        INSERT INTO {} ({})
         VALUES ({})
         RETURNING {};
-    )", Db::join_strings(get_undo_redo_tab_columns(), ", "),
+    )", undo_tab_table(is_private), Db::join_strings(get_undo_redo_tab_columns(), ", "),
         Db::make_placeholders(get_undo_redo_tab_columns().size()),
         Db::join_strings(get_undo_redo_tab_columns(), ", ")
     );
@@ -74,6 +82,7 @@ ProfilesDb::create_undo_redo_tab(CreateUndoRedoTabQuery query, UndoRedoTabId* id
         query.merged_back_forward_list_length,
     };
 
+    if (is_private) args.front() = m_next_private_undo_tab_id--;
     DbStmt stmt;
     VERIFY(m_db->query(sql, args, &stmt));
     bool has_row = stmt.next();
@@ -110,12 +119,12 @@ ProfilesDb::get_undo_redo_tab_ids(
         step_id.value,
     };
 
-    std::string sql = std::format(R"(
+    std::string sql = R"(
         SELECT id
-        FROM undo_redo_tabs
+        FROM (SELECT * FROM undo_redo_tabs UNION ALL SELECT * FROM temp.private_undo_redo_tabs)
         WHERE undo_redo_step_id = ?1
         ORDER BY original_seq_num ASC;
-    )", Db::join_strings(get_undo_redo_tab_columns(), ", "));
+    )";
 
     DbStmt stmt;
     VERIFY(m_db->query(sql, args, &stmt));
@@ -136,7 +145,7 @@ ProfilesDb::get_undo_redo_tabs(
 
     std::string sql = std::format(R"(
         SELECT {}
-        FROM undo_redo_tabs
+        FROM (SELECT * FROM undo_redo_tabs UNION ALL SELECT * FROM temp.private_undo_redo_tabs)
         WHERE id IN ({})
         ORDER BY undo_redo_step_id, original_seq_num;
     )", Db::join_strings(get_undo_redo_tab_columns(), ", "),
@@ -176,11 +185,11 @@ ProfilesDb::update_undo_redo_tab(UpdateUndoRedoTabQuery query)
         SUCCEED();
     }
 
-    std::string sql = R"(
-        UPDATE undo_redo_tabs
+    std::string sql = std::format(R"(
+        UPDATE {}
         SET original_tab_id = ?1
         WHERE id = ?2;
-    )";
+    )", undo_tab_table(query.id.value < 0));
 
     std::vector<DbVariant> args = {
         query.original_tab_id.value,

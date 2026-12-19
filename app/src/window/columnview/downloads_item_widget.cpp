@@ -19,6 +19,7 @@ struct _DownloadsItemWidget
     GtkLabel* file_size_label;
 
     GtkProgressBar* progress_bar;
+    guint pulse_id;
 
     GtkPopoverMenu* context_menu;
 
@@ -94,22 +95,16 @@ downloads_item_widget_on_secondary_released(GtkGestureClick* gesture, gint n_pre
             orion::gtk::menu_append_action_with_int64_target(menu, _("Remove from List"), "win.remove-download-item", id.value);
             break;
         case orion::DownloadOperationState::downloading:
-            orion::gtk::menu_append_action_with_string_target(menu, _("Show in Files"), "win.show-file-in-file-manager", full_path.c_str());
             orion::gtk::menu_append_action_with_int64_target(menu, _("Stop"), "win.stop-download", id.value);
             orion::gtk::menu_append_action_with_string_target(menu, _("Copy Address"), "win.clipboard-copy", downloads_item_get_origin_uri(self->item).c_str());
             break;
         case orion::DownloadOperationState::paused:
-            orion::gtk::menu_append_action_with_int64_target(menu, _("Resume"), "win.resume-download", id.value);
-            orion::gtk::menu_append_action_with_string_target(menu, _("Copy Address"), "win.clipboard-copy", downloads_item_get_origin_uri(self->item).c_str());
-            orion::gtk::menu_append_action_with_int64_target(menu, _("Remove from List"), "win.remove-download-item", id.value);
-            break;
         case orion::DownloadOperationState::failed:
-            orion::gtk::menu_append_action_with_int64_target(menu, _("Resume"), "win.resume-download", id.value);
-            orion::gtk::menu_append_action_with_string_target(menu, _("Copy Address"), "win.clipboard-copy", downloads_item_get_origin_uri(self->item).c_str());
-            orion::gtk::menu_append_action_with_int64_target(menu, _("Remove from List"), "win.remove-download-item", id.value);
-            break;
         case orion::DownloadOperationState::cancelled:
-            orion::gtk::menu_append_action_with_int64_target(menu, _("Restart"), "win.resume-download", id.value);
+#if defined(ENABLE_WEBKIT) && ENABLE_WEBKIT
+            if (downloads_item_can_restart(self->item))
+                orion::gtk::menu_append_action_with_int64_target(menu, _("Restart"), "win.resume-download", id.value);
+#endif
             orion::gtk::menu_append_action_with_string_target(menu, _("Copy Address"), "win.clipboard-copy", downloads_item_get_origin_uri(self->item).c_str());
             orion::gtk::menu_append_action_with_int64_target(menu, _("Remove from List"), "win.remove-download-item", id.value);
             break;
@@ -128,48 +123,37 @@ downloads_item_widget_on_context_menu_closed(GtkPopoverMenu* context_menu, gpoin
     g_signal_emit(user_data, obj_signals[CONTEXT_MENU_CLOSED], 0);
 }
 
-//the result of this is typecast to double in blueprint, but for some reason, it instead expects a float
-//in other words, until this breaks (seems to be undefined behaviour), ignore the return type
-static float
+static void
+stop_pulsing(DownloadsItemWidget* self)
+{
+    if (self->pulse_id) {
+        gtk_widget_remove_tick_callback(GTK_WIDGET(self->progress_bar), self->pulse_id);
+        self->pulse_id = 0;
+    }
+}
+
+static double
 get_progress_bar_fraction(DownloadsItemWidget* self, int64_t total_size, int64_t current_size, int operation_state)
 {
-    orion::log_verbose("%li ts %li cs", total_size, current_size);
-    if(total_size == 0)
-    {
-        if(orion::DownloadOperationState(operation_state) == orion::DownloadOperationState::downloading)
-        {
-            GtkProgressBar* progress_bar = self->progress_bar;
-
-            guint timeout_id = gtk_widget_add_tick_callback(GTK_WIDGET(progress_bar), [](GtkWidget* widget, GdkFrameClock* clock, gpointer data) -> gboolean {
+    if (total_size <= 0 && orion::DownloadOperationState(operation_state) == orion::DownloadOperationState::downloading) {
+        if (!self->pulse_id) {
+            self->pulse_id = gtk_widget_add_tick_callback(GTK_WIDGET(self->progress_bar),
+                [](GtkWidget* widget, GdkFrameClock*, gpointer) -> gboolean {
                     gtk_progress_bar_pulse(GTK_PROGRESS_BAR(widget));
                     return G_SOURCE_CONTINUE;
-                }, NULL, NULL);
-
-            // guint timeout_id = g_timeout_add_full(G_PRIORITY_HIGH_IDLE, 50, [](gpointer user_data){
-            //     GtkProgressBar* progress_bar = GTK_PROGRESS_BAR(user_data);
-            //     gtk_progress_bar_pulse(progress_bar);
-            //     return (int)G_SOURCE_CONTINUE;
-            // }, progress_bar, NULL);
-
-            g_object_weak_ref(G_OBJECT(progress_bar), [](gpointer user_data, GObject* old_object){
-                //g_source_remove(GPOINTER_TO_UINT(user_data));
-                //gtk_widget_remove_tick_callback(GTK_WIDGET(old_object), GPOINTER_TO_UINT(user_data));
-            }, GUINT_TO_POINTER(timeout_id));
-            //TODO: improve this animation, might be much less broken outside of remote desktop so worth testing on bate metal
-            gtk_progress_bar_pulse(progress_bar);
-            return 0.0f;
+                }, nullptr, nullptr);
         }
-        else
-        {
-            return 1.0f;
-        }
+        return 0.0;
     }
-    float unrefined_fraction = (double)current_size/(double)total_size; 
-    float refined_fraction = std::clamp(unrefined_fraction, 0.0f, 1.0f);
-    // orion::log_debug("ts: %" PRIi64 " cs: %" PRIi64 "rf: %lf", total_size, current_size, refined_fraction);
-    // gtk_progress_bar_set_fraction(self->progress_bar, refined_fraction);
+    stop_pulsing(self);
+    if (total_size <= 0) return 1.0;
+    return std::clamp(static_cast<double>(current_size) / total_size, 0.0, 1.0);
+}
 
-    return refined_fraction;
+static gboolean
+is_finished(DownloadsItemWidget*, int state)
+{
+    return orion::DownloadOperationState(state) == orion::DownloadOperationState::finished;
 }
 
 static gboolean
@@ -280,6 +264,8 @@ get_size_label(DownloadsItemWidget* self, int64_t total_size, int64_t current_si
             return g_strdup_printf(_("Finished: %s"), total_size_string);
         case orion::DownloadOperationState::downloading:
             {
+                if (!total_size)
+                    return g_strdup_printf("%s, %s/s", current_size_string, download_speed_string);
                 int64_t eta;
                 if(download_speed)
                 {
@@ -326,6 +312,7 @@ static void
 downloads_item_widget_dispose(GObject* object)
 {
     DownloadsItemWidget* self = APP_DOWNLOADS_ITEM_WIDGET(object);
+    stop_pulsing(self);
     g_clear_object(&self->item);
     G_OBJECT_CLASS(downloads_item_widget_parent_class)->dispose(object);
 }
@@ -351,6 +338,7 @@ downloads_item_widget_set_item(DownloadsItemWidget* self, DownloadsItem* item)
 {
     if(self->item != item)
     {
+        stop_pulsing(self);
         g_clear_object(&self->item);
         if(item)
         {
@@ -399,6 +387,7 @@ downloads_item_widget_class_init(DownloadsItemWidgetClass* klass)
     gtk_widget_class_bind_template_child(widget_class, DownloadsItemWidget, context_menu);
     gtk_widget_class_bind_template_callback(widget_class, on_show_in_files_button_clicked);
     gtk_widget_class_bind_template_callback(widget_class, get_progress_bar_fraction);
+    gtk_widget_class_bind_template_callback(widget_class, is_finished);
     gtk_widget_class_bind_template_callback(widget_class, get_progress_bar_sensitive);
     gtk_widget_class_bind_template_callback(widget_class, get_progress_bar_visible);
     gtk_widget_class_bind_template_callback(widget_class, get_size_label); //TODO: add state, ETA, estimated download speed

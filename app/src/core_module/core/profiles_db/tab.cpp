@@ -2,6 +2,7 @@
 #define ENABLE_VERBOSE_LOGS 0
 
 #include <core/profiles_db/profiles_db.h>
+#include <core/profiles_db/private_tab.h>
 #include <chrono>
 #include <format>
 #include <unordered_set>
@@ -12,6 +13,18 @@ namespace orion {
 //-------------------------------------------------------------------------
 // Tabs
 //-------------------------------------------------------------------------
+
+// A tab carries navigation history and session state belonging to one WebKit
+// session. Regular profiles support explicit transfers between profiles.
+static Error
+can_transfer_tab(Db& db, TabId tab, WindowId target, bool* allowed)
+{
+    return db.query_bool(R"(
+        SELECT src.is_private = dst.is_private AND (NOT src.is_private OR src.profile_id = dst.profile_id)
+        FROM tabs t JOIN windows src ON src.id = t.window_id JOIN windows dst ON dst.id = ?
+        WHERE t.id = ?;
+    )", {target.value, tab.value}, allowed);
+}
 
 std::vector<std::string>
 ProfilesDb::get_tab_columns() const
@@ -35,24 +48,40 @@ ProfilesDb::get_tab_columns() const
     };
 }
 
-void
+std::string
+ProfilesDb::get_tab_read_columns() const
+{
+    return Db::join_strings(get_tab_columns(), ", ") +
+        ", (SELECT is_private FROM windows WHERE id = tabs.window_id) AS is_private";
+}
+
+Error
 ProfilesDb::load_tab_from_stmt(const DbStmt& stmt, TabDto* tab) const
 {
     tab->id = TabId(stmt.integer("id"));
     tab->window_id = WindowId(stmt.integer("window_id"));
-    tab->name = stmt.text("name");
-    tab->icon_name = stmt.text("icon_name");
+    tab->is_private = stmt.integer("is_private");
     tab->is_pinned = stmt.integer("is_pinned");
     tab->is_suspended = stmt.integer("is_suspended");
     tab->seq_num = stmt.real("seq_num");
-    tab->uri = stmt.text("uri");
-    tab->session_state = stmt.blob("session_state");
     tab->parent_tab_id = TabId(stmt.integer("parent_tab_id"));
     tab->is_collapsed = stmt.integer("is_collapsed");
-    tab->back_forward_list_index = stmt.integer("back_forward_list_index");
-    tab->webkit_back_forward_list_index = stmt.integer("webkit_back_forward_list_index");
-    tab->merged_back_forward_list_length = stmt.integer("merged_back_forward_list_length");
-    tab->snapshot_image = stmt.blob("snapshot_image");
+    DbStmt memory;
+    const DbStmt* content = &stmt;
+    if (tab->is_private) {
+        VERIFY(m_db->query("SELECT * FROM temp.private_tab_content WHERE tab_id = ?;", {tab->id.value}, &memory));
+        if (memory.next()) content = &memory;
+        VERIFY(memory.error());
+    }
+    tab->name = content->text("name");
+    tab->icon_name = content->text("icon_name");
+    tab->uri = content->text("uri");
+    tab->session_state = content->blob("session_state");
+    tab->back_forward_list_index = content->integer("back_forward_list_index");
+    tab->webkit_back_forward_list_index = content->integer("webkit_back_forward_list_index");
+    tab->merged_back_forward_list_length = content->integer("merged_back_forward_list_length");
+    tab->snapshot_image = content->blob("snapshot_image");
+    SUCCEED();
 }
 
 Error
@@ -201,7 +230,7 @@ ProfilesDb::get_tabs(const std::vector<TabId>& ids, std::vector<TabDto>* tabs)
         FROM tabs
         WHERE id IN ({})
         ORDER BY window_id, seq_num;
-    )", Db::join_strings(get_tab_columns(), ", "),
+    )", get_tab_read_columns(),
         Db::make_placeholders(ids.size())
     );
 
@@ -210,7 +239,7 @@ ProfilesDb::get_tabs(const std::vector<TabId>& ids, std::vector<TabDto>* tabs)
 
     while (stmt.next()) {
         auto tab = TabDto{};
-        load_tab_from_stmt(stmt, &tab);
+        VERIFY(load_tab_from_stmt(stmt, &tab));
         int64_t tab_index = 0;
         VERIFY(get_tab_index(tab.window_id, tab.seq_num, &tab_index));
         tab.index = tab_index;
@@ -282,7 +311,7 @@ ProfilesDb::normalize_tab_seq_nums(WindowId window_id, TxMode tx_mode, TabsChang
         std::string sql = std::format(R"(
             UPDATE tabs SET seq_num = ?1 WHERE id = ?2
             RETURNING {};
-        )", Db::join_strings(get_tab_columns(), ", "));
+        )", get_tab_read_columns());
 
         DbStmt update_stmt{};
         VERIFY(m_db->query(sql, {next_seq_num, tab_id.value}, &update_stmt));
@@ -293,7 +322,7 @@ ProfilesDb::normalize_tab_seq_nums(WindowId window_id, TxMode tx_mode, TabsChang
         RAISE_CHECK(has_row);
 
         TabDto updated_tab{};
-        load_tab_from_stmt(update_stmt, &updated_tab);
+        VERIFY(load_tab_from_stmt(update_stmt, &updated_tab));
 
         if (change) {
             // The tab change record may already be present
@@ -410,6 +439,11 @@ ProfilesDb::create_tab(
         RAISE(ErrorCode::argument, "window_id is not set");
     }
 
+    bool is_private = false;
+    VERIFY(m_db->query_bool("SELECT is_private FROM windows WHERE id = ?;", {query.window_id.value}, &is_private));
+    if (is_private && query.is_pinned) {
+        RAISE(ErrorCode::argument, "cannot pin a private tab");
+    }
     if(query.is_pinned)
     {
         bool is_tab_group;
@@ -519,8 +553,16 @@ ProfilesDb::create_tab(
     )",
         Db::join_strings(get_tab_columns(), ", "),
         Db::make_placeholders(get_tab_columns().size()),
-        Db::join_strings(get_tab_columns(), ", ")
+        get_tab_read_columns()
     );
+
+    DbTx tx;
+    if (tx_mode == TxMode::use_tx) {
+        VERIFY(m_db->begin(&tx));
+    }
+    if (is_private) {
+        VERIFY(store_private_tab_content(*m_db, new_tab_id, query));
+    }
 
     std::vector<DbVariant> args = {
         new_tab_id.value,
@@ -540,11 +582,6 @@ ProfilesDb::create_tab(
         query.snapshot_image,
     };
 
-    DbTx tx;
-    if (tx_mode == TxMode::use_tx) {
-        VERIFY(m_db->begin(&tx));
-    }
-
     TabDto tab{};
     {
         DbStmt stmt;
@@ -556,7 +593,7 @@ ProfilesDb::create_tab(
 
         VERIFY(refresh_window_num_tabs(query.window_id, window_change));
 
-        load_tab_from_stmt(stmt, &tab);
+        VERIFY(load_tab_from_stmt(stmt, &tab));
         int64_t tab_index = 0;
         VERIFY(get_tab_index(tab.window_id, tab.seq_num, &tab_index));
         tab.index = tab_index;
@@ -675,6 +712,9 @@ ProfilesDb::update_tab(
 
     if(query.update_is_pinned || query.update_window_id)
     {
+        bool allowed = false;
+        VERIFY(can_transfer_tab(*m_db, query.id, query.window_id, &allowed));
+        if (!allowed) RAISE(ErrorCode::argument, "cannot move a tab between private and regular sessions");
         {
             std::vector<WindowDto> windows;
             VERIFY(get_windows({query.window_id}, &windows));
@@ -796,7 +836,7 @@ ProfilesDb::update_tab(
             )
             WHERE parent_tab_id = ?1
             RETURNING {};
-        )", Db::join_strings(get_tab_columns(), ", "));
+        )", get_tab_read_columns());
 
         std::vector<DbVariant> args = {
             query.id.value,
@@ -808,7 +848,7 @@ ProfilesDb::update_tab(
         // report updated child tabs
         while (stmt.next()) {
             TabDto tab{};
-            load_tab_from_stmt(stmt, &tab);
+            VERIFY(load_tab_from_stmt(stmt, &tab));
             int64_t tab_index = 0;
             VERIFY(get_tab_index(tab.window_id, tab.seq_num, &tab_index));
             tab.index = tab_index;
@@ -856,6 +896,23 @@ ProfilesDb::update_tab(
         change->updated_webkit_back_forward_list_index = query.update_webkit_back_forward_list_index;
         change->updated_merged_back_forward_list_length = query.update_merged_back_forward_list_length;
         change->updated_snapshot_image = query.update_snapshot_image;
+    }
+
+    if (tab.is_private && (query.update_name || query.update_icon_name || query.update_uri ||
+            query.update_session_state || query.update_snapshot_image || query.update_back_forward_list_index ||
+            query.update_webkit_back_forward_list_index || query.update_merged_back_forward_list_length)) {
+        // A title change can arrive independently of the WebKit session snapshot.
+        if (!query.update_name) query.name = std::move(tab.name);
+        if (!query.update_icon_name) query.icon_name = std::move(tab.icon_name);
+        if (!query.update_uri) query.uri = std::move(tab.uri);
+        if (!query.update_session_state) query.session_state = std::move(tab.session_state);
+        if (!query.update_snapshot_image) query.snapshot_image = std::move(tab.snapshot_image);
+        if (!query.update_back_forward_list_index) query.back_forward_list_index = tab.back_forward_list_index;
+        if (!query.update_webkit_back_forward_list_index)
+            query.webkit_back_forward_list_index = tab.webkit_back_forward_list_index;
+        if (!query.update_merged_back_forward_list_length)
+            query.merged_back_forward_list_length = tab.merged_back_forward_list_length;
+        VERIFY(store_private_tab_content(*m_db, query.id, query));
     }
 
     if (query.update_window_id) {
@@ -946,7 +1003,7 @@ ProfilesDb::update_tab(
         WHERE id = ?
         RETURNING {};
     )", Db::join_into_set_clause(set_columns),
-        Db::join_strings(get_tab_columns(), ", ")
+        get_tab_read_columns()
     );
 
     //Db::log_sql(sql, args, "ProfilesDb::update_tab: ");
@@ -956,7 +1013,7 @@ ProfilesDb::update_tab(
 
     while (stmt.next()) {
         TabDto tab{};
-        load_tab_from_stmt(stmt, &tab);
+        VERIFY(load_tab_from_stmt(stmt, &tab));
         int64_t tab_index = 0;
         VERIFY(get_tab_index(tab.window_id, tab.seq_num, &tab_index));
         tab.index = tab_index;
@@ -1105,7 +1162,7 @@ ProfilesDb::remove_tab_from_nested_hierarchy(
         SET parent_tab_id = ?2
         WHERE parent_tab_id = ?1
         RETURNING {};
-    )", Db::join_strings(get_tab_columns(), ", "));
+    )", get_tab_read_columns());
 
     std::vector<DbVariant> args = {
         tab_id.value,
@@ -1118,7 +1175,7 @@ ProfilesDb::remove_tab_from_nested_hierarchy(
     // report updated child tabs
     while (stmt.next()) {
         TabDto tab{};
-        load_tab_from_stmt(stmt, &tab);
+        VERIFY(load_tab_from_stmt(stmt, &tab));
         int64_t tab_index = 0;
         VERIFY(get_tab_index(tab.window_id, tab.seq_num, &tab_index));
         tab.index = tab_index;
@@ -1283,6 +1340,9 @@ ProfilesDb::duplicate_tab_with_new_window_id(
 
     // Insert new tab into the specified window directly after the source tab
     TabId new_tab_id = TabId(0);
+    bool allowed = false;
+    VERIFY(can_transfer_tab(*m_db, query.id, query.window_id, &allowed));
+    if (!allowed) RAISE(ErrorCode::argument, "cannot copy a tab between private and regular sessions");
     {
         CreateTabQuery create_query{
             .window_id = query.window_id,
@@ -1346,10 +1406,11 @@ ProfilesDb::suspend_tabs(const std::vector<TabId>& ids, TabsChange* change)
     std::string sql = std::format(R"(
         UPDATE tabs
         SET is_suspended = 1
-        WHERE id IN ({}) AND uri != '' AND uri != 'orion://newtab/'
+        WHERE id IN ({}) AND COALESCE((SELECT uri FROM temp.private_tab_content WHERE tab_id = tabs.id), uri)
+            NOT IN ('', 'orion://newtab/')
         RETURNING {};
     )", Db::make_placeholders(ids.size()),
-        Db::join_strings(get_tab_columns(), ", ")
+        get_tab_read_columns()
     );
 
     auto args = to_db_variant_vector(ids);
@@ -1359,7 +1420,7 @@ ProfilesDb::suspend_tabs(const std::vector<TabId>& ids, TabsChange* change)
 
     while (stmt.next()) {
         TabDto tab{};
-        load_tab_from_stmt(stmt, &tab);
+        VERIFY(load_tab_from_stmt(stmt, &tab));
         int64_t tab_index = 0;
         VERIFY(get_tab_index(tab.window_id, tab.seq_num, &tab_index));
         tab.index = tab_index;
@@ -1389,20 +1450,12 @@ ProfilesDb::can_move_tab(CanMoveTabQuery query, bool* can_move)
     }
     const WindowDto& target_window = windows[0];
 
-    // std::vector<TabDto> original_tabs;
-    // {
-    //     VERIFY(get_tabs({query.tab_id}, &original_tabs));
-    //     if(!original_tabs.size())
-    //     {
-    //         RAISE(ErrorCode::not_found, "can_move_tab(): tab not found for id %" PRId64, query.tab_id.value);
-    //     }
-    // }
-    // orion::TabDto& original_tab = original_tabs[0];
-    // (void) original_tab;
+    VERIFY(can_transfer_tab(*m_db, query.tab_id, query.target_window_id, can_move));
+    if (!*can_move) SUCCEED();
     
     std::vector<orion::TabId> tab_ids;
     WindowId shared_pinned_tabs_window_id(0);
-    if(target_window.is_tab_group)
+    if(target_window.is_tab_group && !target_window.is_private)
     {
         orion::ProfileId profile_id{};
         VERIFY(window_id_get_profile_id(query.target_window_id, &profile_id));
@@ -1420,18 +1473,17 @@ ProfilesDb::can_move_tab(CanMoveTabQuery query, bool* can_move)
     std::vector<TabDto> tabs;
     VERIFY(get_tabs(tab_ids, &tabs)); // ordered by seq_num
 
-    if (query.target_position == 0 && tabs.empty()) {
-        // moving to an empty window, always allowed
-        *can_move = true;
-        SUCCEED();
-    }
-    //TODO: maybe add logic to check pinned state?
-
     if (query.target_position < 0 || query.target_position > static_cast<int64_t>(tabs.size())) {
         RAISE(ErrorCode::argument, "target_position %lld is out of bounds", query.target_position);
     }
 
     if (query.group_with_existing) {
+        // Dropping at the end is valid for an ordinary move, but the parent
+        // may already have closed by the time the drop is processed.
+        if (query.target_position == static_cast<int64_t>(tabs.size())) {
+            *can_move = false;
+            SUCCEED();
+        }
         const TabDto& new_parent_tab = tabs[query.target_position];
         Error err = check_tab_circular_reference(query.tab_id, new_parent_tab.id);
         if (err.code() == ErrorCode::circular_reference) {
@@ -1484,6 +1536,9 @@ ProfilesDb::move_tab(
         RAISE(ErrorCode::argument, "parent tab id should only be set on nested operation");
     }
 
+    bool allowed = false;
+    VERIFY(can_transfer_tab(*m_db, query.tab_id, query.target_window_id, &allowed));
+    if (!allowed) RAISE(ErrorCode::argument, "cannot move a tab between private and regular sessions");
     WindowId source_window_id(0);
     {
         std::string sql = R"(
@@ -1897,7 +1952,7 @@ ProfilesDb::move_tab(
             SET parent_tab_id = (SELECT parent_tab_id FROM tabs WHERE id = ?1)
             WHERE parent_tab_id = ?1
             RETURNING {}
-        )", Db::join_strings(get_tab_columns(), " ,"));
+        )", get_tab_read_columns());
 
         std::vector<DbVariant> args = {query.tab_id.value};
         DbStmt stmt{};
@@ -1909,7 +1964,7 @@ ProfilesDb::move_tab(
             while(stmt.next())
             {
                 tab_change->updated.emplace_back();
-                load_tab_from_stmt(stmt, &tab_change->updated.back());
+                VERIFY(load_tab_from_stmt(stmt, &tab_change->updated.back()));
                 tab_change->updated_parent_tab_id = true;
             }
         }
@@ -1918,7 +1973,7 @@ ProfilesDb::move_tab(
             while(stmt.next())
             {
                 tabs_change_local.updated.emplace_back();
-                load_tab_from_stmt(stmt, &tabs_change_local.updated.back());
+                VERIFY(load_tab_from_stmt(stmt, &tabs_change_local.updated.back()));
                 tabs_change_local.updated_parent_tab_id = true;
             }
         }
@@ -1935,7 +1990,7 @@ ProfilesDb::move_tab(
                     parent_tab_id IN json_each(?2)
                     AND seq_num >= (SELECT seq_num FROM tabs WHERE id = ?1)
                 RETURNING {};
-            )", Db::join_strings(get_tab_columns(), " ,"));
+            )", get_tab_read_columns());
             
             std::ostringstream json_array_builder;
             json_array_builder << "[" << query.tab_id.value;
@@ -1956,7 +2011,7 @@ ProfilesDb::move_tab(
                 while(stmt.next())
                 {
                     tab_change->updated.emplace_back();
-                    load_tab_from_stmt(stmt, &tab_change->updated.back());
+                    VERIFY(load_tab_from_stmt(stmt, &tab_change->updated.back()));
                     tab_change->updated_parent_tab_id = true;
                 }
             }
@@ -1965,7 +2020,7 @@ ProfilesDb::move_tab(
                 while(stmt.next())
                 {
                     tabs_change_local.updated.emplace_back();
-                    load_tab_from_stmt(stmt, &tabs_change_local.updated.back());
+                    VERIFY(load_tab_from_stmt(stmt, &tabs_change_local.updated.back()));
                     tabs_change_local.updated_parent_tab_id = true;
                 }
             }
@@ -2001,7 +2056,7 @@ ProfilesDb::move_tab(
             LEFT JOIN seq_data ON target_ids.id = seq_data.id
             WHERE tabs.id = target_ids.id
             RETURNING {};
-        )", Db::join_strings(get_tab_columns(), " ,"));
+        )", get_tab_read_columns());
 
         
         std::ostringstream json_array_builder;
@@ -2027,7 +2082,7 @@ ProfilesDb::move_tab(
             while(stmt.next())
             {
                 tab_change->updated.emplace_back();
-                load_tab_from_stmt(stmt, &tab_change->updated.back());
+                VERIFY(load_tab_from_stmt(stmt, &tab_change->updated.back()));
                 tab_change->updated_parent_tab_id = true;
                 tab_change->updated_seq_num = true;
             }
@@ -2037,7 +2092,7 @@ ProfilesDb::move_tab(
             while(stmt.next())
             {
                 tabs_change_local.updated.emplace_back();
-                load_tab_from_stmt(stmt, &tabs_change_local.updated.back());
+                VERIFY(load_tab_from_stmt(stmt, &tabs_change_local.updated.back()));
                 tabs_change_local.updated_parent_tab_id = true;
                 tabs_change_local.updated_seq_num = true;
             }

@@ -4,6 +4,13 @@
 
 namespace orion {
 
+static const char*
+undo_history_table(UndoRedoTabId id)
+{
+    return id.value < 0 ? "temp.private_undo_redo_tab_back_forward_list_entries"
+                        : "undo_redo_tab_back_forward_list_entries";
+}
+
 std::vector<std::string>
 ProfilesDb::get_undo_redo_tab_back_forward_list_entry_columns() const
 {
@@ -34,10 +41,11 @@ ProfilesDb::create_undo_redo_tab_back_forward_list_entry(
     }
     
     std::string sql = std::format(R"(
-        INSERT INTO undo_redo_tab_back_forward_list_entries ({})
+        INSERT INTO {} ({})
         VALUES ({})
         RETURNING {};
-    )", Db::join_strings(get_undo_redo_tab_back_forward_list_entry_columns(), ", "),
+    )", undo_history_table(query.undo_redo_tab_id),
+        Db::join_strings(get_undo_redo_tab_back_forward_list_entry_columns(), ", "),
         Db::make_placeholders(get_undo_redo_tab_back_forward_list_entry_columns().size()),
         Db::join_strings(get_undo_redo_tab_back_forward_list_entry_columns(), ", ")
     );
@@ -82,10 +90,11 @@ ProfilesDb::get_undo_redo_tab_back_forward_list_entries(
 
     std::string sql = std::format(R"(
         SELECT {}
-        FROM undo_redo_tab_back_forward_list_entries
+        FROM {}
         WHERE undo_redo_tab_id = ?1
         ORDER BY webkit_index ASC;
-    )", Db::join_strings(get_undo_redo_tab_back_forward_list_entry_columns(), ", ")
+    )", Db::join_strings(get_undo_redo_tab_back_forward_list_entry_columns(), ", "),
+        undo_history_table(undo_redo_tab_id)
     );
 
     DbStmt stmt;

@@ -32,7 +32,7 @@ ProfilesDb::get_window_columns() const
     };
 }
 
-void
+Error
 ProfilesDb::load_window_from_stmt(const DbStmt& stmt, WindowDto* window) const
 {
     window->id = WindowId(stmt.integer("id"));
@@ -50,6 +50,12 @@ ProfilesDb::load_window_from_stmt(const DbStmt& stmt, WindowDto* window) const
     window->prev_selected_tab_id = TabId(stmt.integer("prev_selected_tab_id"));
     window->is_focus_mode = stmt.integer("is_focus_mode");
     window->is_private = stmt.integer("is_private");
+    if (window->is_private) {
+        VERIFY(m_db->query_integer(
+            "SELECT COALESCE((SELECT seq_num FROM temp.private_undo_positions WHERE window_id = ?), 0);",
+            {window->id.value}, &window->undo_redo_tab_step_seq_num));
+    }
+    SUCCEED();
 }
 
 Error
@@ -106,7 +112,7 @@ ProfilesDb::get_windows(const std::vector<WindowId>& ids, std::vector<WindowDto>
 
     while (stmt.next()) {
         auto window = WindowDto{};
-        load_window_from_stmt(stmt, &window);
+        VERIFY(load_window_from_stmt(stmt, &window));
         windows->emplace_back(window);
     }
     VERIFY(stmt.error());
@@ -309,7 +315,7 @@ ProfilesDb::create_window(
         query.selected_tab_id.value,
         int64_t(0), // num_tabs is always 0 when creating a new window
         query.has_ui_window,
-        query.undo_redo_tab_step_seq_num,
+        query.is_private ? int64_t(0) : query.undo_redo_tab_step_seq_num,
         TabId(0).value, // prev_selected_tab_id is 0 when creating a new window
         query.is_focus_mode,
         query.is_private,
@@ -323,7 +329,7 @@ ProfilesDb::create_window(
     RAISE_CHECK(has_row);
 
     WindowDto window{};
-    load_window_from_stmt(stmt, &window);
+    VERIFY(load_window_from_stmt(stmt, &window));
 
     if (change) {
         change->created.emplace_back(window);
@@ -448,6 +454,9 @@ ProfilesDb::update_window(UpdateWindowQuery query, WindowsChange* window_change)
         window = windows[0];
     }
 
+    if (query.update_is_private && query.is_private != window.is_private) {
+        RAISE(ErrorCode::argument, "cannot change a window's private mode");
+    }
     if (query.selected_tab_id.value != 0) {
         std::vector<TabDto> tabs;
         VERIFY(get_tabs({query.selected_tab_id}, &tabs));
@@ -557,6 +566,11 @@ ProfilesDb::update_window(UpdateWindowQuery query, WindowsChange* window_change)
     }
 
     if (query.update_undo_redo_tab_step_seq_num) {
+        if (window.is_private) {
+            VERIFY(m_db->exec("INSERT OR REPLACE INTO temp.private_undo_positions VALUES (?, ?);",
+                              {query.id.value, query.undo_redo_tab_step_seq_num}));
+            query.undo_redo_tab_step_seq_num = 0;
+        }
         args.push_back(query.undo_redo_tab_step_seq_num);
         set_columns.push_back("undo_redo_tab_step_seq_num");
     }
@@ -590,7 +604,7 @@ ProfilesDb::update_window(UpdateWindowQuery query, WindowsChange* window_change)
 
     WindowDto updated_window{};
     while (stmt.next()) {
-        load_window_from_stmt(stmt, &updated_window);
+        VERIFY(load_window_from_stmt(stmt, &updated_window));
 
         if (window_change) {
             window_change->updated.emplace_back(updated_window);
@@ -834,7 +848,7 @@ ProfilesDb::close_window(
         VERIFY(tx.begin(m_db)); 
     }
     
-    if (window.is_tab_group) {
+    if (window.is_tab_group || window.is_private) {
         // Unsaved Tab Group
         
         // Never add private windows to recently closed list
@@ -928,7 +942,7 @@ ProfilesDb::refresh_window_num_tabs(WindowId window_id, WindowsChange* windows_c
     RAISE_CHECK(has_row);
     
     WindowDto window{};
-    load_window_from_stmt(stmt, &window);
+    VERIFY(load_window_from_stmt(stmt, &window));
 
     if (windows_change) {
         windows_change->updated.emplace_back(window);

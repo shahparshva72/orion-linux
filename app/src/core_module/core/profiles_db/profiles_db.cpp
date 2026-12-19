@@ -58,6 +58,52 @@ ProfilesDb::migrate()
     VERIFY(fix_old_migrations(m_db));
     VERIFY(migrator.migrate_to_latest());
 
+    // Db::open sets temp_store=MEMORY. Use the migrated schema without storing
+    // private URLs and paths in the profile database or its write-ahead log.
+    VERIFY(m_db->exec(R"(
+        CREATE TEMP TABLE IF NOT EXISTS private_downloads AS SELECT * FROM downloads WHERE 0;
+        CREATE UNIQUE INDEX IF NOT EXISTS temp.private_downloads_id ON private_downloads(id);
+
+        CREATE TEMP TABLE IF NOT EXISTS private_tab_content (
+            tab_id INTEGER PRIMARY KEY, name TEXT, icon_name TEXT, uri TEXT,
+            session_state BLOB, snapshot_image BLOB, back_forward_list_index INTEGER,
+            webkit_back_forward_list_index INTEGER, merged_back_forward_list_length INTEGER
+        );
+        CREATE TEMP TABLE IF NOT EXISTS private_tab_back_forward_list_entries (
+            id INTEGER PRIMARY KEY, tab_id INTEGER, webkit_index INTEGER, uri TEXT,
+            UNIQUE(tab_id, webkit_index)
+        );
+        CREATE TEMP TRIGGER IF NOT EXISTS discard_private_tab AFTER DELETE ON main.tabs
+        BEGIN
+            DELETE FROM private_tab_content WHERE tab_id = OLD.id;
+            DELETE FROM private_tab_back_forward_list_entries WHERE tab_id = OLD.id;
+        END;
+
+        CREATE TEMP TABLE IF NOT EXISTS private_undo_positions (
+            window_id INTEGER PRIMARY KEY, seq_num INTEGER NOT NULL
+        );
+        CREATE TEMP TABLE IF NOT EXISTS private_undo_redo_tab_steps (
+            id INTEGER PRIMARY KEY, window_id INTEGER, seq_num INTEGER, UNIQUE(window_id, seq_num)
+        );
+        CREATE TEMP VIEW IF NOT EXISTS all_undo_redo_tab_steps AS
+            SELECT * FROM main.undo_redo_tab_steps UNION ALL SELECT * FROM private_undo_redo_tab_steps;
+        CREATE TEMP TRIGGER IF NOT EXISTS discard_private_steps AFTER DELETE ON main.windows
+        BEGIN
+            DELETE FROM private_undo_positions WHERE window_id = OLD.id;
+            DELETE FROM private_undo_redo_tab_steps WHERE window_id = OLD.id;
+        END;
+        CREATE TEMP TABLE IF NOT EXISTS private_undo_redo_tabs AS SELECT * FROM undo_redo_tabs WHERE 0;
+        CREATE UNIQUE INDEX IF NOT EXISTS temp.private_undo_id ON private_undo_redo_tabs(id);
+        CREATE TEMP TABLE IF NOT EXISTS private_undo_redo_tab_back_forward_list_entries (
+            id INTEGER PRIMARY KEY, undo_redo_tab_id INTEGER REFERENCES private_undo_redo_tabs(id) ON DELETE CASCADE,
+            webkit_index INTEGER, uri TEXT
+        );
+        CREATE TEMP TRIGGER IF NOT EXISTS discard_private_undo AFTER DELETE ON private_undo_redo_tab_steps
+        BEGIN
+            DELETE FROM private_undo_redo_tabs WHERE undo_redo_step_id = OLD.id;
+        END;
+    )"));
+
     int64_t max_window_id = 0;
     int64_t max_tab_id = 0;
     VERIFY(m_db->query_integer(
@@ -67,6 +113,42 @@ ProfilesDb::migrate()
     m_max_window_id.store(max_window_id, std::memory_order_relaxed);
     m_max_tab_id.store(max_tab_id, std::memory_order_relaxed);
 
+    SUCCEED();
+}
+
+Error
+ProfilesDb::reset_private_windows(ProfileId profile_id, TabsChange* change)
+{
+    // Restore a single Start Page per private window. Allocate fresh IDs so
+    // callbacks from a closed view cannot update a new session's tab.
+    DbTx tx;
+    VERIFY(tx.begin(m_db));
+    std::vector<int64_t> window_ids;
+    DbStmt windows;
+    VERIFY(m_db->query("SELECT id FROM windows WHERE is_private AND (?1 = 0 OR profile_id = ?1);",
+                       {profile_id.value}, &windows));
+    while (windows.next()) window_ids.push_back(windows.integer("id"));
+    VERIFY(windows.error());
+
+    for (const auto window : window_ids) {
+        const auto start_page = allocate_tab_id();
+        VERIFY(m_db->exec("DELETE FROM undo_redo_tab_steps WHERE window_id = ?;", {window}));
+        VERIFY(m_db->exec("DELETE FROM temp.private_undo_redo_tab_steps WHERE window_id = ?;", {window}));
+        VERIFY(m_db->exec("DELETE FROM temp.private_undo_positions WHERE window_id = ?;", {window}));
+        DbStmt removed;
+        VERIFY(m_db->query("DELETE FROM tabs WHERE window_id = ? RETURNING id;", {window}, &removed));
+        while (removed.next()) {
+            if (change) change->deleted.emplace_back(removed.integer("id"));
+        }
+        VERIFY(removed.error());
+        VERIFY(m_db->exec("INSERT INTO tabs (id, window_id, uri) VALUES (?, ?, 'orion://newtab/');",
+                          {start_page.value, window}));
+        VERIFY(m_db->exec(R"(
+            UPDATE windows SET selected_tab_id = ?, prev_selected_tab_id = 0,
+                num_tabs = 1, undo_redo_tab_step_seq_num = 0 WHERE id = ?;
+        )", {start_page.value, window}));
+    }
+    VERIFY(tx.commit());
     SUCCEED();
 }
 

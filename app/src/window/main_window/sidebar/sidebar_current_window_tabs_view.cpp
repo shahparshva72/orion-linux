@@ -9,6 +9,7 @@
 #include "window/orion_webview_tabview_widgets/orion_webview_tab_container.h"
 #include "window/main_window/sidebar/sidebar.h"
 #include "util/click_util.h"
+#include "util/profile_manager.h"
 #include "util/tab_context_menu.h"
 #include "util/menu_util.h"
 #include "util/action_util.h"
@@ -254,7 +255,7 @@ on_pinned_tab_drop_target_drop(GtkDropTarget* self, const GValue* val, gdouble x
         MainWindow* win = MAIN_WINDOW(gtk_widget_get_root(widget));
         OrionWebviewTabView* view = main_window_get_webview_tab_view(win);
         AdwTabPage* page = ADW_TAB_PAGE(g_value_get_object(val));
-        adw_tab_view_transfer_page(original_view, page, orion_webview_tab_view_get_actual_view(view), pos);
+        orion_webview_tab_view_transfer_page(view, page, pos, original_view, false, false);
         
         g_object_unref(original_view);
         return TRUE;
@@ -341,20 +342,15 @@ on_unpinned_tab_drag_source_drag_end(GtkDragSource* self, GdkDrag* drag, gpointe
             {
                 orion::ProfileId profile_id = main_window_get_current_profile_id(win);
 
-                // The newly created window should never be private in this case
-                orion::CreateWindowQuery query{
-                    .profile_id = profile_id,
-                    .icon_name = "window-flat-symbolic",
-                    .is_tab_group = true,
-                };
+                const auto private_mode = main_window_get_private_mode(win);
+                const auto query = orion::profile::new_tab_group_query(profile_id, private_mode);
 
-                GValue drop_val = G_VALUE_INIT;
+                g_auto(GValue) drop_val = G_VALUE_INIT;
                 g_value_init(&drop_val, ADW_TYPE_TAB_PAGE);
                 GError* err = NULL;
                 if(!gdk_content_provider_get_value(gdk_drag_get_content(drag), &drop_val, &err))
                 {
                     g_error_free(err);
-                    g_value_unset(&drop_val);
                 }
                 else
                 {
@@ -368,12 +364,11 @@ on_unpinned_tab_drag_source_drag_end(GtkDragSource* self, GdkDrag* drag, gpointe
                         orion::gtk::WeakRefWrapper page_ref(page);
 
                         global_core_api->create_window(query,
-                            [view_ref,page_ref,profile_id](orion::CreateWindowReply reply){
+                            [view_ref,page_ref,profile_id,private_mode](orion::CreateWindowReply reply){
 
                             VERIFY_LOG(reply.err);
-                            // The new window should never be private in this case
                             MainWindow* new_win = main_window_new_from_backend(
-                                g_application_get_default(), profile_id, reply.id, orion::PrivateMode::no,
+                                g_application_get_default(), profile_id, reply.id, private_mode,
                                 [page_ref, view_ref](MainWindow* new_win){
                                     OrionWebviewTabView* orion_webview_tab_view = main_window_get_webview_tab_view(new_win);
                                     

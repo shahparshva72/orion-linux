@@ -50,7 +50,9 @@ ContextMenuHelper::ContextMenuHelper(OrionWebkitWebview* view, OrionWindow* win,
         };
 
         push_back_item_from_gaction(link_items, map, "open-uri-in-new-tab", _("Open Link in New Tab"), orion::gtk::VariantWrapper(link_uri));
-        push_back_item_from_gaction(link_items, map, "open-uri-in-new-window", _("Open Link in New Window"), orion::gtk::VariantWrapper(link_uri));
+        if (orion_window_get_private_mode(win) == orion::PrivateMode::no) {
+            push_back_item_from_gaction(link_items, map, "open-uri-in-new-window", _("Open Link in New Window"), orion::gtk::VariantWrapper(link_uri));
+        }
         push_back_item_from_gaction(link_items, map, "open-uri-in-new-private-window", _("Open Link in New Private Window"), orion::gtk::VariantWrapper(link_uri));
         if(enable_link_preview_window) 
         {

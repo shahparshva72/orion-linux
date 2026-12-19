@@ -1,4 +1,6 @@
 #include <gtk/gtk.h>
+#include <map>
+#include <memory>
 
 #include <common/src/defer.h>
 
@@ -7,12 +9,16 @@
 #include "move_downloads_to_trash_dialog.h"
 #include "main_window/main_window.h"
 #include "data_item/downloads_item.h"
+#include "util/downloads_util.h"
 #include "columnview/downloads_item_widget.h"
 //#include "scaled_container/popover_listview_container.h"
 
 namespace {
+    using TrashSelection = std::map<orion::DownloadId, std::string>;
+
     struct CppWrapper {
         orion::ObserverId downloads_observer;
+        std::shared_ptr<TrashSelection> selected_for_trash;
     };
 }
 
@@ -24,7 +30,8 @@ struct _DownloadsDialog
     AdwDialog* move_to_trash_dialog;
     GtkExpressionWatch* profile_id_watch;
 
-    uint download_count;
+    GtkWidget* clear_button;
+    GtkWidget* move_to_trash_button;
 
     CppWrapper cpp_data;
 };
@@ -46,12 +53,21 @@ downloads_dialog_new()
 }
 
 static void
-on_move_to_trash_button_clicked(GtkButton* button, DownloadsDialog* self)
+on_move_to_trash_button_clicked(GtkButton*, DownloadsDialog* self)
 {
-    // Close the popup to avoid consuming the first click on the newly-created
-    // confirmation modal dialog below
-    //adw_dialog_close(ADW_DIALOG(self));
-
+    // Exclude any transfer that finishes while the confirmation is open.
+    auto selected = std::make_shared<TrashSelection>();
+    auto* model = G_LIST_MODEL(gtk_list_view_get_model(self->downloads_listview));
+    if (!model) return;
+    const guint count = g_list_model_get_n_items(model);
+    for (guint i = 0; i < count; ++i) {
+        g_autoptr(DownloadsItem) item = APP_DOWNLOADS_ITEM(g_list_model_get_item(model, i));
+        const auto& identity = downloads_item_get_file_identity(item);
+        if (downloads_item_get_operation_state(item) == orion::DownloadOperationState::finished && !identity.empty())
+            selected->emplace(downloads_item_get_id(item), identity);
+    }
+    if (selected->empty()) return;
+    self->cpp_data.selected_for_trash = std::move(selected);
     adw_dialog_present(self->move_to_trash_dialog, GTK_WIDGET(self));
 }
 
@@ -78,185 +94,157 @@ on_context_menu_closed(GtkWidget* downloads_item_widget, gpointer user_data)
 }
 
 
-static void
-on_clear_button_clicked(GtkButton* button, DownloadsDialog* self)
+static bool
+can_clear(orion::DownloadOperationState state)
 {
-    if(self->downloads_listview)
-    {
-        GListModel* model = G_LIST_MODEL(gtk_list_view_get_model(self->downloads_listview));
-        if(model)
-        {
-            uint n_items = g_list_model_get_n_items(model);
-            std::vector<orion::DownloadId> ids{};
-            for(uint i = 0; i < n_items; i++)
-            {
-                DownloadsItem* item = APP_DOWNLOADS_ITEM(g_list_model_get_item(model, i));
-                defer([item]{ g_object_unref(item); });
-                
-                if(downloads_item_get_operation_state(item) != orion::DownloadOperationState::downloading)
-                {
-                    ids.push_back(downloads_item_get_id(item));
-                }
-            }
-            orion::DeleteDownloadsQuery query{
-                .ids = ids,
-            };
-            global_core_api->delete_downloads(query, [](orion::DeleteDownloadsReply reply){ VERIFY_LOG(reply.err); });
-        }
-    }
+    return state != orion::DownloadOperationState::downloading &&
+           state != orion::DownloadOperationState::cancelling;
 }
 
 static void
-on_file_trash_finish(GFile* file, GAsyncResult* result, gpointer data)
+update_download_actions(DownloadsDialog* self, GListModel* model)
 {
-    GError* err = NULL;
-    if(!g_file_trash_finish(file, result, &err))
-    {
-        defer([err]{ g_error_free(err); });
-        orion::log_error("on_move_to_trash_dialog_finished(): failed to delete file");
-        orion::log_error("%s", err->message);
+    bool clear = false;
+    bool trash = false;
+    const guint count = g_list_model_get_n_items(model);
+    for (guint i = 0; i < count && !trash; ++i) {
+        g_autoptr(DownloadsItem) item = APP_DOWNLOADS_ITEM(g_list_model_get_item(model, i));
+        const auto state = downloads_item_get_operation_state(item);
+        clear |= can_clear(state);
+        trash = state == orion::DownloadOperationState::finished && !downloads_item_get_file_identity(item).empty();
     }
+    gtk_widget_set_sensitive(self->clear_button, clear);
+    gtk_widget_set_sensitive(self->move_to_trash_button, trash);
+    g_object_notify_by_pspec(G_OBJECT(self), obj_properties[PROP_SHOW_LISTVIEW]);
 }
 
 static void
-on_move_to_trash_dialog_finished(MoveDownloadsToTrashDialog* move_to_trash_dialog, MoveDownloadsToTrashDialogResult result, DownloadsDialog* self)
+on_clear_button_clicked(GtkButton*, DownloadsDialog* self)
 {
-    if(result == MoveDownloadsToTrashDialogResult::confirm)
-    {
-        GListModel* model = G_LIST_MODEL(gtk_list_view_get_model(self->downloads_listview));
-        if(model)
-        {
-            uint n_items = g_list_model_get_n_items(model);
-            std::vector<orion::DownloadId> downloads;
-            for(uint i = 0; i<n_items; i++)
-            {
-                DownloadsItem* item = APP_DOWNLOADS_ITEM(g_list_model_get_item(model, i));
-                defer([item]{ g_object_unref(item); });
-                if(downloads_item_get_operation_state(item) != orion::DownloadOperationState::downloading)
-                {
-                    downloads.push_back(downloads_item_get_id(item));
-                    std::filesystem::path path = downloads_item_get_downloads_path(item)/downloads_item_get_file_name(item);
+    auto* model = G_LIST_MODEL(gtk_list_view_get_model(self->downloads_listview));
+    if (!model) return;
 
-                    GFile* file = g_file_new_for_path(path.c_str());
-                    defer([file]{ g_object_unref(file); });
-                    g_file_trash_async(file, G_PRIORITY_DEFAULT, NULL, GAsyncReadyCallback(on_file_trash_finish), NULL);
-                }
-            }
-            if(n_items)
-            {
-                orion::DeleteDownloadsQuery query{
-                    .ids = downloads,
-                };
-                global_core_api->delete_downloads(query, [](orion::DeleteDownloadsReply reply){ VERIFY_LOG(reply.err); });
-            }
-        }
+    orion::DeleteDownloadsQuery query{};
+    const guint count = g_list_model_get_n_items(model);
+    for (guint i = 0; i < count; ++i) {
+        g_autoptr(DownloadsItem) item = APP_DOWNLOADS_ITEM(g_list_model_get_item(model, i));
+        if (can_clear(downloads_item_get_operation_state(item)))
+            query.ids.push_back(downloads_item_get_id(item));
     }
+    if (query.ids.empty()) return;
+    query.is_private = orion::is_private_download(query.ids.front());
+    global_core_api->delete_downloads(query, [](orion::DeleteDownloadsReply reply) { VERIFY_LOG(reply.err); });
+}
+
+static void
+trash_download(const orion::DownloadDto& row)
+{
+    if (!orion::trash_download_file(row)) return;
+    global_core_api->async([id = row.id, profile_id = row.profile_id, identity = row.file_identity] {
+        orion::DeleteDownloadsQuery query{
+            .ids = {id},
+            .profile_id = profile_id,
+            .is_private = orion::is_private_download(id),
+            .file_identity = identity,
+        };
+        global_core_api->delete_downloads(query, [](orion::DeleteDownloadsReply reply) { VERIFY_LOG(reply.err); });
+    });
+}
+
+static void
+on_move_to_trash_dialog_finished(MoveDownloadsToTrashDialog*, MoveDownloadsToTrashDialogResult result, DownloadsDialog* self)
+{
+    auto selected = std::move(self->cpp_data.selected_for_trash);
+    if (result != MoveDownloadsToTrashDialogResult::confirm || !selected) return;
+
+    std::vector<orion::DownloadId> ids;
+    for (const auto& [id, identity] : *selected) ids.push_back(id);
+    global_core_api->get_downloads(ids, [selected](orion::GetDownloadsReply reply) {
+        VERIFY_LOG(reply.err);
+        // The list can be cleared in a different window while confirming.
+        for (const auto& row : reply.downloads) {
+            auto it = selected->find(row.id);
+            if (it != selected->end() && it->second == row.file_identity)
+                global_core_api->async_disk([row] { trash_download(row); });
+        }
+    });
+}
+
+static void
+insert_download(GListStore* store, const orion::DownloadDto& row)
+{
+    g_autoptr(DownloadsItem) item = downloads_item_new_from_dto(row);
+    g_list_store_insert_sorted(store, item, downloads_item_compare, nullptr);
+}
+
+static guint
+find_download(GListStore* store, orion::DownloadId id)
+{
+    auto* model = G_LIST_MODEL(store);
+    const guint count = g_list_model_get_n_items(model);
+    for (guint i = 0; i < count; ++i) {
+        g_autoptr(DownloadsItem) item = APP_DOWNLOADS_ITEM(g_list_model_get_item(model, i));
+        if (downloads_item_get_id(item) == id) return i;
+    }
+    return GTK_INVALID_LIST_POSITION;
 }
 
 static void
 downloads_dialog_bind_to_profile_id(DownloadsDialog* self, orion::ProfileId profile_id)
 {
-    orion::log_verbose("downloads_dialog_bind_to_profile_id()");
-    //NOTE: this currently assumes that main window's profile id is constant,
-    //meaning that we do not need to worry about multiple attempts at binding our list view to a downloads list
     orion::gtk::WeakRefWrapper self_weak(self);
-
-    orion::GetDownloadIdsQuery query{};
-    query.profile_id = profile_id;
-    global_core_api->get_download_ids(query, [self_weak, profile_id](orion::GetDownloadIdsReply reply){
+    auto* window = MAIN_WINDOW(gtk_widget_get_root(GTK_WIDGET(self)));
+    orion::GetDownloadIdsQuery query{
+        .profile_id = profile_id,
+        .is_private = main_window_get_private_mode(window) == orion::PrivateMode::yes,
+    };
+    global_core_api->get_downloads_by_query(query, [self_weak, query](orion::GetDownloadsReply reply) {
         VERIFY_LOG(reply.err);
-        global_core_api->get_downloads(reply.ids, [self_weak, profile_id](orion::GetDownloadsReply reply){
-            VERIFY_LOG(reply.err);
-            auto self_strong = self_weak.lock();
-            if(self_strong)
-            {
-                DownloadsDialog* self = DOWNLOADS_DIALOG(self_strong.get());
+        auto self_ref = self_weak.lock();
+        if (!self_ref) return;
+        auto* self = DOWNLOADS_DIALOG(self_ref.get());
+        global_core_api->downloads_change().clear_observer(&self->cpp_data.downloads_observer);
 
-                if(self->cpp_data.downloads_observer != orion::ObserverId(0))
-                {
-                    global_core_api->downloads_change().remove_observer(self->cpp_data.downloads_observer);
-                    self->cpp_data.downloads_observer = orion::ObserverId(0);
-                }
+        auto* store = g_list_store_new(downloads_item_get_type());
+        for (const auto& row : reply.downloads)
+            insert_download(store, row);
 
-                GListStore* store = g_list_store_new(downloads_item_get_type());
-                for(auto& download_item : reply.downloads)
-                {
-                    DownloadsItem* item_object = downloads_item_new_from_dto(download_item);
-                    defer([item_object]{ g_object_unref(item_object); });
-                    g_list_store_insert_sorted(store, item_object, downloads_item_compare, NULL);
-                }
+        g_autoptr(GtkNoSelection) selection = gtk_no_selection_new(G_LIST_MODEL(store));
+        gtk_list_view_set_model(self->downloads_listview, GTK_SELECTION_MODEL(selection));
+        update_download_actions(self, G_LIST_MODEL(store));
 
-                GtkNoSelection* selection = gtk_no_selection_new(G_LIST_MODEL(store));
-                gtk_list_view_set_model(self->downloads_listview, GTK_SELECTION_MODEL(selection));
-                g_object_notify_by_pspec(G_OBJECT(self), obj_properties[PROP_SHOW_LISTVIEW]);
+        orion::gtk::WeakRefWrapper store_weak(store);
+        self->cpp_data.downloads_observer = global_core_api->downloads_change().add_observer(
+        [self_weak, store_weak, query](const orion::DownloadsChange& change) {
+            auto self_ref = self_weak.lock();
+            auto store_ref = store_weak.lock();
+            if (!self_ref || !store_ref) return;
 
-                orion::gtk::WeakRefWrapper store_weak(store);
-                self->cpp_data.downloads_observer = global_core_api->downloads_change().add_observer(
-                [self_weak, store_weak, profile_id](const orion::DownloadsChange& change) {
-                    auto store_strong = store_weak.lock();
-                    auto self_strong = self_weak.lock();
-                    if(store_strong)
-                    {
-                        GListStore* store = G_LIST_STORE(store_strong.get());
-                        GListModel* model_iface = G_LIST_MODEL(store);
-                        
-                        for(auto& created : change.created)
-                        {
-                            if(created.profile_id == profile_id)
-                            {
-                                DownloadsItem* item_object = downloads_item_new_from_dto(created);
-                                defer([item_object]{ g_object_unref(item_object); });
-                                g_list_store_insert_sorted(store, item_object, downloads_item_compare, NULL);
-                            }
-                        }
-                        for(auto& updated : change.updated)
-                        {
-                            if(updated.profile_id == profile_id)
-                            {
-                                uint n_items = g_list_model_get_n_items(model_iface);
-                                uint n = 0;
-                                for(; n<n_items; n++)
-                                {
-                                    DownloadsItem* item_object = APP_DOWNLOADS_ITEM(g_list_model_get_item(model_iface, n));
-                                    defer([item_object]{ g_object_unref(item_object); });
-                                    if(downloads_item_get_id(item_object) == updated.id)
-                                    {
-                                        downloads_item_update_from_dto(item_object, updated);
-                                        break;
-                                    }
-                                    else
-                                    {
-                                    }
-                                }
-                                if(n == n_items)
-                                {
-                                    DownloadsItem* item_object = downloads_item_new_from_dto(updated);
-                                    defer([item_object]{ g_object_unref(item_object); });
-                                    g_list_store_insert_sorted(store, item_object, downloads_item_compare, NULL);
-                                }
-                            }
-                        }
-                        for(auto& deleted : change.deleted)
-                        {
-                            uint n_items = g_list_model_get_n_items(model_iface);
-                            for(uint n = 0; n<n_items; n++)
-                            {
-                                DownloadsItem* item_object = APP_DOWNLOADS_ITEM(g_list_model_get_item(model_iface, n));
-                                defer([item_object]{ g_object_unref(item_object); });
-                                if(downloads_item_get_id(item_object) == deleted)
-                                {
-                                    g_list_store_remove(store, n);
-                                    break;
-                                }
-                            }
-                        }
-                        if(self_strong)
-                        {
-                            g_object_notify_by_pspec(G_OBJECT(self_strong.get()), obj_properties[PROP_SHOW_LISTVIEW]);
-                        }
-                    }
-                });
+            auto* store = G_LIST_STORE(store_ref.get());
+            for (const auto& row : change.created) {
+                if (query.matches(row)) insert_download(store, row);
             }
+            for (const auto& row : change.updated) {
+                if (!query.matches(row)) continue;
+                const auto pos = find_download(store, row.id);
+                if (pos == GTK_INVALID_LIST_POSITION) {
+                    insert_download(store, row);
+                    continue;
+                }
+                g_autoptr(DownloadsItem) item = APP_DOWNLOADS_ITEM(g_list_model_get_item(G_LIST_MODEL(store), pos));
+                if (downloads_item_get_timestamp(item) != row.timestamp) {
+                    // Restarting an older download moves it back to the top.
+                    g_list_store_remove(store, pos);
+                    insert_download(store, row);
+                } else {
+                    downloads_item_update_from_dto(item, row);
+                }
+            }
+            for (const auto id : change.deleted) {
+                const auto pos = find_download(store, id);
+                if (pos != GTK_INVALID_LIST_POSITION) g_list_store_remove(store, pos);
+            }
+            update_download_actions(DOWNLOADS_DIALOG(self_ref.get()), G_LIST_MODEL(store));
         });
     });
 }
@@ -424,6 +412,8 @@ downloads_dialog_class_init(DownloadsDialogClass* klass)
 
     gtk_widget_class_set_template_from_resource(widget_class, GRESOURCE_PREFIX "/src/window/downloads_dialog.ui");
     gtk_widget_class_bind_template_child(widget_class, DownloadsDialog, downloads_listview);
+    gtk_widget_class_bind_template_child(widget_class, DownloadsDialog, clear_button);
+    gtk_widget_class_bind_template_child(widget_class, DownloadsDialog, move_to_trash_button);
     gtk_widget_class_bind_template_callback(widget_class, on_move_to_trash_button_clicked);
     gtk_widget_class_bind_template_callback(widget_class, on_clear_button_clicked);
     gtk_widget_class_bind_template_callback(widget_class, on_context_menu_closed);
